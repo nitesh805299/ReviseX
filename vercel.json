@@ -8,7 +8,7 @@
       "buildCommand": "npm run build",
       "outputDirectory": "dist",
       "rewrites": [
-        { "source": "/((?!assets/).*)", "destination": "/index.html" }
+        { "source": "/((?!assets/|robots\\.txt|sitemap\\.xml|favicon\\.svg).*)", "destination": "/index.html" }
       ]
     },
     "backend": {

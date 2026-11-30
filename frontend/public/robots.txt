@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /dashboard
+Disallow: /editor/
+Disallow: /profile
+Disallow: /api/
+
+Sitemap: https://nitesh-revisex.vercel.app/sitemap.xml
