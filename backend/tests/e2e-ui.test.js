@@ -105,11 +105,22 @@ describe('ReviseX End-to-End Browser UI Workflow', () => {
     const context = await uiBrowser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
 
-    // 1. Register via real UI
+    // 1. Register via real UI & verify 6-digit email OTP
     await page.goto(`${appUrl}/register`, { waitUntil: 'networkidle' });
     await page.fill('input[placeholder="Alex Morgan"]', 'UI Test Client');
-    await page.fill('input[placeholder="alex@company.com"]', 'uiclient@revisex.test');
+    await page.fill('input[placeholder="alex@gmail.com"]', 'uiclient@revisex.test');
     await page.fill('input[placeholder="••••••••"]', 'StrongPass123!');
+
+    const regResponsePromise = page.waitForResponse(
+      (res) => res.url().includes('/api/auth/register') && res.request().method() === 'POST'
+    );
+    await page.click('button[type="submit"]');
+    const regResponse = await regResponsePromise;
+    const regPayload = await regResponse.json();
+    expect(regPayload.requiresVerification).toBe(true);
+
+    await page.waitForURL('**/verify-email**', { timeout: 15000 });
+    await page.fill('input[placeholder="123456"]', regPayload.devVerificationCode);
     await page.click('button[type="submit"]');
 
     await page.waitForURL('**/dashboard', { timeout: 15000 });

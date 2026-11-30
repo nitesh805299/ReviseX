@@ -6,6 +6,8 @@ import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
 import { createApp } from '../src/app.js';
 import { setWorkerBaseUrl } from '../src/services/browserClient.js';
 import { Share } from '../src/models/Share.js';
+import { setGoogleVerifierForTest } from '../src/routes/auth.routes.js';
+import { validateDeliverableEmail } from '../src/services/emailService.js';
 import { createWorkerApp } from '../../worker/src/index.js';
 
 describe('ReviseX Full Backend & Worker Integration Tests', () => {
@@ -72,24 +74,100 @@ describe('ReviseX Full Backend & Worker Integration Tests', () => {
     await disconnectDatabase();
   }, 30000);
 
-  it('registers, logs in, fetches profile, and handles password reset', async () => {
+  it('rejects fake/disposable email domains, enforces email verification, supports Google Sign-In, and handles password reset', async () => {
+    // 1. Validate deliverable email rejects invalid/disposable/non-MX domains
+    await expect(
+      validateDeliverableEmail('nitesh1234@something', { resolveMxFn: async () => [] })
+    ).rejects.toThrow();
+    await expect(
+      validateDeliverableEmail('fake@mailinator.com', { resolveMxFn: async () => [{ exchange: 'mx.mailinator.com' }] })
+    ).rejects.toThrow();
+    await expect(
+      validateDeliverableEmail('bad@nonexistent-xyz-domain.com', { resolveMxFn: async () => [] })
+    ).rejects.toThrow();
+    const validEmail = await validateDeliverableEmail('real@gmail.com', {
+      resolveMxFn: async () => [{ exchange: 'gmail-smtp-in.l.google.com', priority: 5 }],
+    });
+    expect(validEmail).toBe('real@gmail.com');
+
+    // 2. Register requires email verification before issuing JWT or allowing login
     const regRes = await request(app).post('/api/auth/register').send({
       name: 'Alice Owner',
       email: 'alice@revisex.test',
       password: 'Password123!',
     });
     expect(regRes.status).toBe(201);
-    expect(regRes.body.token).toBeTruthy();
-    ownerToken = regRes.body.token;
+    expect(regRes.body.requiresVerification).toBe(true);
+    expect(regRes.body.token).toBeUndefined();
+    const aliceCode = regRes.body.devVerificationCode;
+    expect(aliceCode).toMatch(/^\d{6}$/);
 
-    // Register second user for ownership tests
-    const otherRes = await request(app).post('/api/auth/register').send({
+    // Login before verification is blocked with 403
+    const unverifiedLogin = await request(app).post('/api/auth/login').send({
+      email: 'alice@revisex.test',
+      password: 'Password123!',
+    });
+    expect(unverifiedLogin.status).toBe(403);
+    expect(unverifiedLogin.body.requiresVerification).toBe(true);
+
+    // Wrong verification code fails
+    const badVerify = await request(app).post('/api/auth/verify-email').send({
+      email: 'alice@revisex.test',
+      code: '000000',
+    });
+    expect(badVerify.status).toBe(400);
+
+    // Valid verification code activates account and issues token
+    const verifyRes = await request(app).post('/api/auth/verify-email').send({
+      email: 'alice@revisex.test',
+      code: aliceCode,
+    });
+    expect(verifyRes.status).toBe(200);
+    expect(verifyRes.body.verified).toBe(true);
+    expect(verifyRes.body.token).toBeTruthy();
+    ownerToken = verifyRes.body.token;
+
+    // Register & verify second user via token link for ownership tests
+    const otherReg = await request(app).post('/api/auth/register').send({
       name: 'Bob Intruder',
       email: 'bob@revisex.test',
       password: 'Password123!',
     });
-    expect(otherRes.status).toBe(201);
-    otherToken = otherRes.body.token;
+    expect(otherReg.status).toBe(201);
+    const otherVerify = await request(app).post('/api/auth/verify-email').send({
+      token: otherReg.body.devVerificationToken,
+    });
+    expect(otherVerify.status).toBe(200);
+    otherToken = otherVerify.body.token;
+
+    // 3. Google Sign-In flow (verified vs unverified Google email)
+    setGoogleVerifierForTest(async (cred) => {
+      if (cred === 'unverified-google-token') {
+        return { sub: 'g-unverified', email: 'unverified@gmail.com', email_verified: false };
+      }
+      return {
+        sub: 'g-12345',
+        email: 'googleuser@gmail.com',
+        email_verified: true,
+        name: 'Google User',
+        picture: 'https://lh3.googleusercontent.com/a/default-user',
+      };
+    });
+
+    const badGoogle = await request(app)
+      .post('/api/auth/google')
+      .send({ credential: 'unverified-google-token' });
+    expect(badGoogle.status).toBe(401);
+
+    const okGoogle = await request(app)
+      .post('/api/auth/google')
+      .send({ credential: 'valid-google-id-token-12345' });
+    expect(okGoogle.status).toBe(200);
+    expect(okGoogle.body.token).toBeTruthy();
+    expect(okGoogle.body.user.email).toBe('googleuser@gmail.com');
+    expect(okGoogle.body.user.authProvider).toBe('google');
+    expect(okGoogle.body.user.emailVerified).toBe(true);
+    setGoogleVerifierForTest(null);
 
     const meRes = await request(app)
       .get('/api/auth/me')

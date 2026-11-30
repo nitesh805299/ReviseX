@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Loader2, Lock, Mail, User } from 'lucide-react';
+import { Loader2, Lock, Mail, ShieldCheck, User } from 'lucide-react';
 import { Logo } from '../components/Logo';
+import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { useAuthStore } from '../store/authStore';
 
 export function RegisterPage() {
@@ -18,8 +19,12 @@ export function RegisterPage() {
     setError('');
     setLoading(true);
     try {
-      await register(name, email, password);
-      navigate('/dashboard');
+      const result = await register(name, email, password);
+      if (result.requiresVerification) {
+        navigate(`/verify-email?email=${encodeURIComponent(result.email || email)}`);
+      } else {
+        navigate('/dashboard');
+      }
     } catch (err) {
       setError(
         err.response?.data?.details?.[0]?.message ||
@@ -45,7 +50,24 @@ export function RegisterPage() {
           Visually edit and collaborate on website updates in minutes.
         </p>
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        <div className="mt-6">
+          <GoogleSignInButton
+            mode="signup"
+            onSuccess={() => navigate('/dashboard')}
+            onError={(msg) => setError(msg)}
+          />
+        </div>
+
+        <div className="relative my-5">
+          <div className="absolute inset-0 flex items-center">
+            <div className="w-full border-t border-slate-200" />
+          </div>
+          <div className="relative flex justify-center text-xs uppercase">
+            <span className="bg-white px-3 text-slate-400 font-medium">or sign up with email</span>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
               {error}
@@ -69,7 +91,7 @@ export function RegisterPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">Email Address</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">Work or Personal Email</label>
             <div className="relative">
               <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -77,10 +99,14 @@ export function RegisterPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="alex@company.com"
+                placeholder="alex@gmail.com"
                 className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
               />
             </div>
+            <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-400">
+              <ShieldCheck className="w-3 h-3 text-blue-600" />
+              We&apos;ll send a 6-digit verification code to confirm your email.
+            </p>
           </div>
 
           <div>

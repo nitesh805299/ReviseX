@@ -30,12 +30,12 @@ export function createApp() {
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
-          scriptSrc: ["'self'", "'unsafe-inline'"],
-          styleSrc: ["'self'", "'unsafe-inline'", 'https:'],
+          scriptSrc: ["'self'", "'unsafe-inline'", 'https://accounts.google.com'],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https:', 'https://accounts.google.com'],
           imgSrc: ["'self'", 'data:', 'blob:', 'https:', 'http:'],
           fontSrc: ["'self'", 'data:', 'https:'],
-          connectSrc: ["'self'", 'ws:', 'wss:', ...env.CORS_ORIGINS_LIST],
-          frameSrc: ["'self'", 'blob:', 'data:'],
+          connectSrc: ["'self'", 'ws:', 'wss:', 'https://accounts.google.com', ...env.CORS_ORIGINS_LIST],
+          frameSrc: ["'self'", 'blob:', 'data:', 'https://accounts.google.com'],
           objectSrc: ["'none'"],
         },
       },

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Loader2, Lock, Mail } from 'lucide-react';
 import { Logo } from '../components/Logo';
+import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { useAuthStore } from '../store/authStore';
 
 export function LoginPage() {
@@ -11,15 +12,20 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [unverifiedEmail, setUnverifiedEmail] = useState('');
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    setUnverifiedEmail('');
     setLoading(true);
     try {
       await login(email, password);
       navigate('/dashboard');
     } catch (err) {
+      if (err.response?.data?.requiresVerification) {
+        setUnverifiedEmail(err.response.data.email || email);
+      }
       setError(err.response?.data?.error || 'Login failed. Please check your credentials.');
     } finally {
       setLoading(false);
@@ -38,10 +44,35 @@ export function LoginPage() {
         <h1 className="text-xl font-bold text-slate-900">Welcome back</h1>
         <p className="text-sm text-slate-500 mt-1">Sign in to manage your website review projects.</p>
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        <div className="mt-6">
+          <GoogleSignInButton
+            mode="signin"
+            onSuccess={() => navigate('/dashboard')}
+            onError={(msg) => setError(msg)}
+          />
+        </div>
+
+        <div className="relative my-5">
+          <div className="absolute inset-0 flex items-center">
+            <div className="w-full border-t border-slate-200" />
+          </div>
+          <div className="relative flex justify-center text-xs uppercase">
+            <span className="bg-white px-3 text-slate-400 font-medium">or continue with email</span>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
-            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-              {error}
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 space-y-2">
+              <p>{error}</p>
+              {unverifiedEmail && (
+                <Link
+                  to={`/verify-email?email=${encodeURIComponent(unverifiedEmail)}`}
+                  className="inline-block font-semibold text-blue-700 underline"
+                >
+                  Verify email address now →
+                </Link>
+              )}
             </div>
           )}
 
