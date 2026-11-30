@@ -1,11 +1,12 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
-import { ArrowRight, CheckCircle2, Eye, Layers, MousePointerClick, Share2, ShieldCheck } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowRight, CheckCircle2, Eye, Layers, LogOut, MousePointerClick, Share2, ShieldCheck } from 'lucide-react';
 import { Logo } from '../components/Logo';
 import { useAuthStore } from '../store/authStore';
 
 export function LandingPage() {
-  const { user } = useAuthStore();
+  const navigate = useNavigate();
+  const { user, logout } = useAuthStore();
 
   return (
     <div className="min-h-screen bg-white text-slate-900 flex flex-col">
@@ -14,13 +15,25 @@ export function LandingPage() {
           <Logo />
           <div className="flex items-center gap-3">
             {user ? (
-              <Link
-                to="/dashboard"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition"
-              >
-                Open Dashboard
-                <ArrowRight className="w-4 h-4" />
-              </Link>
+              <>
+                <Link
+                  to="/dashboard"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition"
+                >
+                  Open Dashboard
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+                <button
+                  onClick={async () => {
+                    await logout();
+                    navigate('/login');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Log out
+                </button>
+              </>
             ) : (
               <>
                 <Link

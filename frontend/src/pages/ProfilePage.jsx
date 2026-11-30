@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Loader2 } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowLeft, CheckCircle2, Loader2, LogOut } from 'lucide-react';
 import { Logo } from '../components/Logo';
 import { useAuthStore } from '../store/authStore';
 
 export function ProfilePage() {
-  const { user, updateProfile } = useAuthStore();
+  const navigate = useNavigate();
+  const { user, updateProfile, logout } = useAuthStore();
   const [name, setName] = useState(user?.name || '');
   const [profileImage, setProfileImage] = useState(user?.profileImage || '');
   const [saving, setSaving] = useState(false);
@@ -29,13 +30,25 @@ export function ProfilePage() {
         <Link to="/dashboard">
           <Logo />
         </Link>
-        <Link
-          to="/dashboard"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Back to Dashboard
-        </Link>
+        <div className="flex items-center gap-3">
+          <Link
+            to="/dashboard"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Back to Dashboard
+          </Link>
+          <button
+            onClick={async () => {
+              await logout();
+              navigate('/login');
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Log out
+          </button>
+        </div>
       </header>
 
       <main className="max-w-lg mx-auto p-6 mt-8">

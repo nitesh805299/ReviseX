@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   CheckCircle2,
   Eye,
   Globe,
   Loader2,
+  LogOut,
   Monitor,
   MousePointerClick,
   Radio,
@@ -19,8 +20,11 @@ import {
 } from 'lucide-react';
 import { Logo } from '../Logo';
 import { useEditorStore } from '../../store/editorStore';
+import { useAuthStore } from '../../store/authStore';
 
 export function TopToolbar({ onOpenShare }) {
+  const navigate = useNavigate();
+  const logout = useAuthStore((s) => s.logout);
   const {
     project,
     saveStatus,
@@ -275,6 +279,18 @@ export function TopToolbar({ onOpenShare }) {
               {patches.length}
             </span>
           )}
+        </button>
+
+        <button
+          onClick={async () => {
+            await logout();
+            navigate('/login');
+          }}
+          title="Log out"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">Log out</span>
         </button>
       </div>
     </header>
