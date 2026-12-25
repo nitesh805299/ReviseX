@@ -212,6 +212,15 @@ describe('Worker Browser Rendering & Patch Replay POC', () => {
     expect(captured.title).toBe('Dashboard');
     expect(captured.snapshotHtml).toContain('Post-Login Desktop');
 
+    // Verify chunk slicing reassembles exact snapshotHtml
+    const firstChunk = sessionManager.getSnapshotChunk('login-session-1', 0, 120);
+    expect(firstChunk.totalChunks).toBeGreaterThan(1);
+    const parts = [firstChunk.chunk];
+    for (let i = 1; i < firstChunk.totalChunks; i++) {
+      parts.push(sessionManager.getSnapshotChunk('login-session-1', i, 120).chunk);
+    }
+    expect(parts.join('')).toBe(captured.snapshotHtml);
+
     await sessionManager.closeSession('login-session-1');
   }, 30000);
 });

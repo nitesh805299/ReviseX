@@ -11,6 +11,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { requireProjectOwner } from '../middleware/ownership.js';
 import { validateBody } from '../middleware/validate.js';
 import { validateProjectUrl } from '../services/ssrfService.js';
+import { buildChunkMeta, CHUNK_THRESHOLD, getChunkSlice } from '../utils/chunking.js';
 
 const router = express.Router();
 
@@ -114,7 +115,47 @@ router.get('/:id/pages/:pageId', requireProjectOwner, async (req, res, next) => 
     if (!page) {
       return res.status(404).json({ error: 'Page snapshot not found' });
     }
-    return res.json({ page });
+    const preferChunked = req.query.chunked === '1' || req.query.chunked === 'true';
+    const chunkSize = req.query.size !== undefined ? Number(req.query.size) : undefined;
+    const html = typeof page.snapshotHtml === 'string' ? page.snapshotHtml : '';
+    if (preferChunked || html.length > CHUNK_THRESHOLD) {
+      const { snapshotHtml: _omitted, ...pageMeta } = page;
+      return res.json({
+        page: pageMeta,
+        snapshotChunked: true,
+        snapshotMeta: {
+          pageId: page._id.toString(),
+          ...buildChunkMeta(html, chunkSize),
+        },
+      });
+    }
+    return res.json({ page, snapshotChunked: false });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:id/pages/:pageId/chunk', requireProjectOwner, async (req, res, next) => {
+  try {
+    const { pageId } = req.params;
+    if (!mongoose.isValidObjectId(pageId)) {
+      return res.status(400).json({ error: 'Invalid page ID' });
+    }
+    const page = await Page.findOne({ _id: pageId, projectId: req.project._id })
+      .select('snapshotHtml originalUrl title')
+      .lean();
+    if (!page) {
+      return res.status(404).json({ error: 'Page snapshot not found' });
+    }
+    const index = Number(req.query.index ?? 0);
+    const size = req.query.size !== undefined ? Number(req.query.size) : undefined;
+    const slice = getChunkSlice(page.snapshotHtml || '', index, size);
+    return res.json({
+      pageId: page._id.toString(),
+      originalUrl: page.originalUrl,
+      title: page.title,
+      ...slice,
+    });
   } catch (err) {
     return next(err);
   }

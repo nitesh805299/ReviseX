@@ -6,6 +6,7 @@ import { VIEWPORTS } from './shared/patchEngine.js';
 import { validateExternalUrl, SsrfError } from './ssrfGuard.js';
 import { detectCompatibilityIssues, extractPageSnapshot } from './domExtractor.js';
 import { replayPatchesInPlaywright } from './patchReplayer.js';
+import { getChunkSlice } from './chunking.js';
 
 const MAX_CONCURRENT_SESSIONS = Number(process.env.WORKER_MAX_SESSIONS || 8);
 const SESSION_TTL_MS = Number(process.env.WORKER_SESSION_TTL_MS || 20 * 60 * 1000);
@@ -230,6 +231,7 @@ export class BrowserSessionManager {
     const thumbnail = `data:image/jpeg;base64,${screenshotBuffer.toString('base64')}`;
 
     session.lastSnapshot = snapshot;
+    session.lastSnapshotHtml = snapshot.snapshotHtml;
 
     return {
       sessionId,
@@ -244,6 +246,26 @@ export class BrowserSessionManager {
       replayResult,
       thumbnail,
       expiresAt: new Date(session.expiresAt).toISOString(),
+    };
+  }
+
+  getSnapshotChunk(sessionId, index = 0, chunkSize = undefined) {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      const err = new Error('Browser session not found or expired.');
+      err.statusCode = 404;
+      throw err;
+    }
+    session.expiresAt = Date.now() + SESSION_TTL_MS;
+    if (typeof session.lastSnapshotHtml !== 'string') {
+      const err = new Error('No snapshot available for this session yet.');
+      err.statusCode = 404;
+      throw err;
+    }
+    return {
+      sessionId,
+      url: session.currentUrl,
+      ...getChunkSlice(session.lastSnapshotHtml, index, chunkSize),
     };
   }
 
@@ -291,6 +313,7 @@ export class BrowserSessionManager {
     const thumbnail = `data:image/jpeg;base64,${screenshotBuffer.toString('base64')}`;
 
     session.lastSnapshot = snapshot;
+    session.lastSnapshotHtml = snapshot.snapshotHtml;
 
     return {
       sessionId,
@@ -305,6 +328,26 @@ export class BrowserSessionManager {
       replayResult,
       thumbnail,
       expiresAt: new Date(session.expiresAt).toISOString(),
+    };
+  }
+
+  getSnapshotChunk(sessionId, index = 0, chunkSize = undefined) {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      const err = new Error('Browser session not found or expired.');
+      err.statusCode = 404;
+      throw err;
+    }
+    session.expiresAt = Date.now() + SESSION_TTL_MS;
+    if (typeof session.lastSnapshotHtml !== 'string') {
+      const err = new Error('No snapshot available for this session yet.');
+      err.statusCode = 404;
+      throw err;
+    }
+    return {
+      sessionId,
+      url: session.currentUrl,
+      ...getChunkSlice(session.lastSnapshotHtml, index, chunkSize),
     };
   }
 

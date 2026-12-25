@@ -383,6 +383,29 @@ export async function extractPageSnapshot(page, baseUrl, options = {}) {
       }
     }
 
+    // Identify which images/iframes are above the fold before cloning so visible elements load eagerly
+    // and offscreen media lazy-loads as the user scrolls
+    const foldCutoff = (window.innerHeight || 900) * 1.25;
+    const eagerImgIds = new Set();
+    const lazyImgIds = new Set();
+    document.querySelectorAll('img').forEach((img) => {
+      const rxId = img.getAttribute('data-revisex-id');
+      if (!rxId) return;
+      const rect = img.getBoundingClientRect();
+      if (rect.top < foldCutoff) {
+        eagerImgIds.add(rxId);
+      } else {
+        lazyImgIds.add(rxId);
+      }
+    });
+    const lazyIframeIds = new Set();
+    document.querySelectorAll('iframe').forEach((frame) => {
+      const rxId = frame.getAttribute('data-revisex-id');
+      if (!rxId) return;
+      const rect = frame.getBoundingClientRect();
+      if (rect.top >= foldCutoff) lazyIframeIds.add(rxId);
+    });
+
     // Clone document to sanitize HTML safely
     const clone = document.documentElement.cloneNode(true);
 
@@ -426,8 +449,14 @@ export async function extractPageSnapshot(page, baseUrl, options = {}) {
       }
 
       if (el.tagName === 'IMG') {
-        el.removeAttribute('loading');
-        el.removeAttribute('decoding');
+        const rxId = el.getAttribute('data-revisex-id');
+        if (lazyImgIds.has(rxId)) {
+          el.setAttribute('loading', 'lazy');
+          el.setAttribute('decoding', 'async');
+        } else {
+          el.setAttribute('loading', 'eager');
+          el.removeAttribute('decoding');
+        }
         const currentSrc = (el.getAttribute('src') || '').trim();
         const lazySrc = (el.getAttribute('data-src') || el.getAttribute('data-lazy-src') || '').trim();
         if (lazySrc && (!currentSrc || currentSrc.startsWith('data:image/gif') || currentSrc.startsWith('data:image/svg'))) {
@@ -436,6 +465,13 @@ export async function extractPageSnapshot(page, baseUrl, options = {}) {
         const lazySrcset = (el.getAttribute('data-srcset') || '').trim();
         if (lazySrcset && !el.getAttribute('srcset')) {
           el.setAttribute('srcset', lazySrcset);
+        }
+      }
+
+      if (el.tagName === 'IFRAME') {
+        const rxId = el.getAttribute('data-revisex-id');
+        if (lazyIframeIds.has(rxId)) {
+          el.setAttribute('loading', 'lazy');
         }
       }
 

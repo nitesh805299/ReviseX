@@ -329,6 +329,32 @@ describe('ReviseX Full Backend & Worker Integration Tests', () => {
     expect(cachedPageRes.body.page.snapshotHtml).toContain('Pricing Plans');
     expect(cachedPageRes.body.page.elements).toBeUndefined();
 
+    // Chunked packet delivery reassembles full page snapshot accurately
+    const chunkedMetaRes = await request(app)
+      .get(`/api/projects/${projectId}/pages/${navRes.body.page._id}?chunked=1&size=150`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(chunkedMetaRes.status).toBe(200);
+    expect(chunkedMetaRes.body.snapshotChunked).toBe(true);
+    expect(chunkedMetaRes.body.page.snapshotHtml).toBeUndefined();
+    const { totalChunks, chunkSize } = chunkedMetaRes.body.snapshotMeta;
+    expect(totalChunks).toBeGreaterThan(1);
+
+    const assembledParts = [];
+    for (let i = 0; i < totalChunks; i++) {
+      const packetRes = await request(app)
+        .get(`/api/projects/${projectId}/pages/${navRes.body.page._id}/chunk?index=${i}&size=${chunkSize}`)
+        .set('Authorization', `Bearer ${ownerToken}`);
+      expect(packetRes.status).toBe(200);
+      assembledParts.push(packetRes.body.chunk);
+    }
+    expect(assembledParts.join('')).toBe(cachedPageRes.body.page.snapshotHtml);
+
+    // Out-of-range packet index fails cleanly with 400
+    const badChunk = await request(app)
+      .get(`/api/projects/${projectId}/pages/${navRes.body.page._id}/chunk?index=${totalChunks + 5}&size=${chunkSize}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(badChunk.status).toBe(400);
+
     // Close session
     const closeRes = await request(app)
       .delete(`/api/browser/sessions/${browserSessionId}`)
@@ -381,7 +407,8 @@ describe('ReviseX Full Backend & Worker Integration Tests', () => {
     const stored = await Share.findById(shareId).lean();
     expect(stored.tokenHash).toBe(tokenHash);
 
-    // Open share link 5 times without auth, password, or limit
+    // Open share link 5 times without auth, password, or limit (lazy per-page metadata only)
+    let firstSharedPageId;
     for (let i = 0; i < 5; i++) {
       const openRes = await request(app).get(`/api/shares/${shareToken}`);
       expect(openRes.status).toBe(200);
@@ -389,13 +416,23 @@ describe('ReviseX Full Backend & Worker Integration Tests', () => {
       expect(openRes.body.permission).toBe('read-only');
       expect(openRes.body.changes.length).toBe(3);
       expect(openRes.body.share.accessCount).toBe(i + 1);
+      expect(openRes.body.pages[0].snapshotHtml).toBeUndefined();
+      expect(openRes.body.pages[0].hasSnapshot).toBe(true);
+      firstSharedPageId = openRes.body.pages[0]._id;
     }
+
+    // Fetch shared page snapshot lazily in packets
+    const shareChunkRes = await request(app).get(
+      `/api/shares/${shareToken}/pages/${firstSharedPageId}/chunk?index=0&size=200`
+    );
+    expect(shareChunkRes.status).toBe(200);
+    expect(shareChunkRes.body.chunk).toBeTruthy();
 
     // Read-only share guard rejects mutations
     const mutateRes = await request(app).post(`/api/shares/${shareToken}/mutate`).send({});
     expect(mutateRes.status).toBe(403);
 
-    // Revoke share link and confirm 410 Gone
+    // Revoke share link and confirm 410 Gone (including chunk endpoint)
     const revokeRes = await request(app)
       .delete(`/api/shares/${shareId}`)
       .set('Authorization', `Bearer ${ownerToken}`);
@@ -403,6 +440,10 @@ describe('ReviseX Full Backend & Worker Integration Tests', () => {
 
     const revokedOpen = await request(app).get(`/api/shares/${shareToken}`);
     expect(revokedOpen.status).toBe(410);
+    const revokedChunk = await request(app).get(
+      `/api/shares/${shareToken}/pages/${firstSharedPageId}/chunk?index=0&size=200`
+    );
+    expect(revokedChunk.status).toBe(410);
   });
 
   it('validates asset uploads (accepts PNG, rejects non-image types)', async () => {

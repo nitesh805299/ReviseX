@@ -4,6 +4,21 @@ import { z } from 'zod';
 import { BrowserSessionManager } from './browserManager.js';
 import { validateExternalUrl, SsrfError } from './ssrfGuard.js';
 import { startQueueConsumer } from './queueConsumer.js';
+import { buildChunkMeta, CHUNK_THRESHOLD } from './chunking.js';
+
+function maybeChunkWorkerResult(result, { preferChunked = false, chunkSize = undefined } = {}) {
+  if (!result || typeof result.snapshotHtml !== 'string') return result;
+  if (!preferChunked && result.snapshotHtml.length <= CHUNK_THRESHOLD) {
+    return result;
+  }
+  const meta = buildChunkMeta(result.snapshotHtml, chunkSize);
+  const { snapshotHtml: _omitted, ...rest } = result;
+  return {
+    ...rest,
+    snapshotChunked: true,
+    snapshotMeta: meta,
+  };
+}
 
 export function createWorkerApp(sessionManager = new BrowserSessionManager()) {
   const app = express();
@@ -54,10 +69,13 @@ export function createWorkerApp(sessionManager = new BrowserSessionManager()) {
           patches: z.array(z.any()).optional(),
           allowLoopbackForTest: z.boolean().optional(),
           includeElements: z.boolean().optional(),
+          preferChunked: z.boolean().optional(),
+          chunkSize: z.number().optional(),
         })
         .parse(req.body);
-      const result = await sessionManager.createSession(payload);
-      res.status(201).json(result);
+      const { preferChunked, chunkSize, ...sessionPayload } = payload;
+      const result = await sessionManager.createSession(sessionPayload);
+      res.status(201).json(maybeChunkWorkerResult(result, { preferChunked, chunkSize }));
     } catch (err) {
       next(err);
     }
@@ -65,11 +83,13 @@ export function createWorkerApp(sessionManager = new BrowserSessionManager()) {
 
   app.post('/sessions/:sessionId/navigate', async (req, res, next) => {
     try {
-      const { url, patches, includeElements } = z
+      const { url, patches, includeElements, preferChunked, chunkSize } = z
         .object({
           url: z.string().min(1),
           patches: z.array(z.any()).optional(),
           includeElements: z.boolean().optional(),
+          preferChunked: z.boolean().optional(),
+          chunkSize: z.number().optional(),
         })
         .parse(req.body);
       const result = await sessionManager.navigateAndExtract(
@@ -78,7 +98,7 @@ export function createWorkerApp(sessionManager = new BrowserSessionManager()) {
         patches || [],
         { includeElements: includeElements ?? true }
       );
-      res.json(result);
+      res.json(maybeChunkWorkerResult(result, { preferChunked, chunkSize }));
     } catch (err) {
       next(err);
     }
@@ -86,10 +106,12 @@ export function createWorkerApp(sessionManager = new BrowserSessionManager()) {
 
   app.post('/sessions/:sessionId/capture', async (req, res, next) => {
     try {
-      const { patches, includeElements } = z
+      const { patches, includeElements, preferChunked, chunkSize } = z
         .object({
           patches: z.array(z.any()).optional(),
           includeElements: z.boolean().optional(),
+          preferChunked: z.boolean().optional(),
+          chunkSize: z.number().optional(),
         })
         .parse(req.body || {});
       const result = await sessionManager.captureCurrentPage(
@@ -97,7 +119,18 @@ export function createWorkerApp(sessionManager = new BrowserSessionManager()) {
         patches || [],
         { includeElements: includeElements ?? true }
       );
-      res.json(result);
+      res.json(maybeChunkWorkerResult(result, { preferChunked, chunkSize }));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/sessions/:sessionId/snapshot-chunk', (req, res, next) => {
+    try {
+      const index = Number(req.query.index ?? 0);
+      const size = req.query.size !== undefined ? Number(req.query.size) : undefined;
+      const chunkPayload = sessionManager.getSnapshotChunk(req.params.sessionId, index, size);
+      res.json(chunkPayload);
     } catch (err) {
       next(err);
     }

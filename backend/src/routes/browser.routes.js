@@ -11,6 +11,23 @@ import { validateBody } from '../middleware/validate.js';
 import { browserClient } from '../services/browserClient.js';
 import { validateProjectUrl } from '../services/ssrfService.js';
 import { VIEWPORTS } from '../shared/patchEngine.js';
+import { buildChunkMeta, CHUNK_THRESHOLD } from '../utils/chunking.js';
+
+function attachSnapshotOrChunkMeta(payload, snapshotHtml, pageId, { preferChunked = false, chunkSize = undefined } = {}) {
+  const html = typeof snapshotHtml === 'string' ? snapshotHtml : '';
+  if (!preferChunked && html.length <= CHUNK_THRESHOLD) {
+    return { ...payload, snapshotHtml: html, snapshotChunked: false };
+  }
+  const meta = buildChunkMeta(html, chunkSize);
+  return {
+    ...payload,
+    snapshotChunked: true,
+    snapshotMeta: {
+      pageId: pageId?.toString?.() || pageId,
+      ...meta,
+    },
+  };
+}
 
 const router = express.Router();
 router.use(requireAuth);
@@ -21,16 +38,22 @@ const createSessionSchema = z.object({
   viewport: z.enum(['desktop', 'tablet', 'mobile']).default('desktop'),
   allowLoopbackForTest: z.boolean().optional(),
   includeElements: z.boolean().optional(),
+  preferChunked: z.boolean().optional(),
+  chunkSize: z.number().optional(),
 });
 
 const navigateSchema = z.object({
   url: z.string().min(1),
   includeElements: z.boolean().optional(),
+  preferChunked: z.boolean().optional(),
+  chunkSize: z.number().optional(),
 });
 
 const captureSchema = z
   .object({
     includeElements: z.boolean().optional(),
+    preferChunked: z.boolean().optional(),
+    chunkSize: z.number().optional(),
   })
   .optional();
 
@@ -100,7 +123,7 @@ async function getOwnedSession(sessionId, userId) {
 
 router.post('/sessions', validateBody(createSessionSchema), async (req, res, next) => {
   try {
-    const { projectId, url, viewport, allowLoopbackForTest, includeElements = false } = req.validatedBody;
+    const { projectId, url, viewport, allowLoopbackForTest, includeElements = false, preferChunked = false, chunkSize } = req.validatedBody;
     if (!mongoose.isValidObjectId(projectId)) {
       return res.status(400).json({ error: 'Invalid project ID' });
     }
@@ -173,16 +196,22 @@ router.post('/sessions', validateBody(createSessionSchema), async (req, res, nex
       expiresAt: new Date(workerResult.expiresAt),
     });
 
-    return res.status(201).json({
-      session: sessionDoc,
-      page: serializePageMeta(pageDoc),
-      snapshotHtml: workerResult.snapshotHtml,
-      ...(includeElements ? { elements: workerResult.elements } : {}),
-      layers: workerResult.layers,
-      navLinks: workerResult.navLinks,
-      replayResult: finalReplayResult,
-      thumbnail: workerResult.thumbnail,
-    });
+    return res.status(201).json(
+      attachSnapshotOrChunkMeta(
+        {
+          session: sessionDoc,
+          page: serializePageMeta(pageDoc),
+          ...(includeElements ? { elements: workerResult.elements } : {}),
+          layers: workerResult.layers,
+          navLinks: workerResult.navLinks,
+          replayResult: finalReplayResult,
+          thumbnail: workerResult.thumbnail,
+        },
+        workerResult.snapshotHtml,
+        pageDoc._id,
+        { preferChunked, chunkSize }
+      )
+    );
   } catch (err) {
     return next(err);
   }
@@ -226,7 +255,7 @@ async function callWithRehydrate(session, patches, workerFn) {
 router.post('/sessions/:id/navigate', validateBody(navigateSchema), async (req, res, next) => {
   try {
     const session = await getOwnedSession(req.params.id, req.user._id);
-    const { includeElements = false } = req.validatedBody;
+    const { includeElements = false, preferChunked = false, chunkSize } = req.validatedBody;
     const validatedUrl = await validateProjectUrl(req.validatedBody.url, {
       allowLoopbackForTest: process.env.NODE_ENV === 'test',
     });
@@ -275,16 +304,22 @@ router.post('/sessions/:id/navigate', validateBody(navigateSchema), async (req, 
     session.expiresAt = new Date(workerResult.expiresAt);
     await session.save();
 
-    res.json({
-      session,
-      page: serializePageMeta(pageDoc),
-      snapshotHtml: workerResult.snapshotHtml,
-      ...(includeElements ? { elements: workerResult.elements } : {}),
-      layers: workerResult.layers,
-      navLinks: workerResult.navLinks,
-      replayResult: finalReplayResult,
-      thumbnail: workerResult.thumbnail,
-    });
+    res.json(
+      attachSnapshotOrChunkMeta(
+        {
+          session,
+          page: serializePageMeta(pageDoc),
+          ...(includeElements ? { elements: workerResult.elements } : {}),
+          layers: workerResult.layers,
+          navLinks: workerResult.navLinks,
+          replayResult: finalReplayResult,
+          thumbnail: workerResult.thumbnail,
+        },
+        workerResult.snapshotHtml,
+        pageDoc._id,
+        { preferChunked, chunkSize }
+      )
+    );
   } catch (err) {
     next(err);
   }
@@ -294,6 +329,8 @@ router.post('/sessions/:id/capture', async (req, res, next) => {
   try {
     const parsedBody = captureSchema.parse(req.body || {});
     const includeElements = Boolean(parsedBody?.includeElements);
+    const preferChunked = Boolean(parsedBody?.preferChunked);
+    const chunkSize = parsedBody?.chunkSize;
     const session = await getOwnedSession(req.params.id, req.user._id);
     const projectChanges = await Change.find({ projectId: session.projectId }).lean();
     const workerResult = await callWithRehydrate(session, [], () =>
@@ -323,16 +360,22 @@ router.post('/sessions/:id/capture', async (req, res, next) => {
     session.expiresAt = new Date(workerResult.expiresAt);
     await session.save();
 
-    res.json({
-      session,
-      page: serializePageMeta(pageDoc),
-      snapshotHtml: workerResult.snapshotHtml,
-      ...(includeElements ? { elements: workerResult.elements } : {}),
-      layers: workerResult.layers,
-      navLinks: workerResult.navLinks,
-      replayResult: workerResult.replayResult,
-      thumbnail: workerResult.thumbnail,
-    });
+    res.json(
+      attachSnapshotOrChunkMeta(
+        {
+          session,
+          page: serializePageMeta(pageDoc),
+          ...(includeElements ? { elements: workerResult.elements } : {}),
+          layers: workerResult.layers,
+          navLinks: workerResult.navLinks,
+          replayResult: workerResult.replayResult,
+          thumbnail: workerResult.thumbnail,
+        },
+        workerResult.snapshotHtml,
+        pageDoc._id,
+        { preferChunked, chunkSize }
+      )
+    );
   } catch (err) {
     next(err);
   }

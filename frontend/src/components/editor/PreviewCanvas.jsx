@@ -44,6 +44,7 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
     snapshotHtml,
     sessionLoading,
     captureLoading,
+    loadProgress,
     sessionError,
     navError,
     lastFailedUrl,
@@ -417,13 +418,29 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
       {/* Canvas area */}
       <div className="flex-1 overflow-auto p-4 lg:p-6 flex justify-center items-start">
         {sessionLoading && (
-          <div className="m-auto flex flex-col items-center gap-3 bg-white px-8 py-7 rounded-2xl border border-slate-200 shadow-sm text-center max-w-sm">
+          <div className="m-auto flex flex-col items-center gap-3 bg-white px-8 py-7 rounded-2xl border border-slate-200 shadow-sm text-center max-w-sm w-full">
             <Loader2 className="w-7 h-7 animate-spin text-blue-600" />
-            <div>
-              <p className="text-sm font-semibold text-slate-900">Opening Website in Isolated Browser</p>
-              <p className="text-xs text-slate-500 mt-1">
-                Validating security boundaries, rendering DOM, and preparing visual editing tools...
+            <div className="w-full">
+              <p className="text-sm font-semibold text-slate-900">
+                {loadProgress
+                  ? `Loading Page Data (${loadProgress.loaded}/${loadProgress.total} packets)`
+                  : 'Opening Website in Isolated Browser'}
               </p>
+              <p className="text-xs text-slate-500 mt-1">
+                {loadProgress
+                  ? `Streaming large page safely in chunks (${Math.round((loadProgress.loadedBytes || 0) / 1024)} KB / ${Math.round((loadProgress.totalBytes || 0) / 1024)} KB)...`
+                  : 'Validating security boundaries, rendering DOM, and preparing visual editing tools...'}
+              </p>
+              {loadProgress && loadProgress.total > 0 && (
+                <div className="mt-3 w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-blue-600 transition-all duration-200"
+                    style={{
+                      width: `${Math.min(100, Math.round((loadProgress.loaded / loadProgress.total) * 100))}%`,
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </div>
         )}

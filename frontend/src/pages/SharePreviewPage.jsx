@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Logo } from '../components/Logo';
 import { api } from '../lib/api';
+import { fetchChunkedSnapshot } from '../lib/chunkLoader';
 import { buildInjectedEditorHtml } from '../lib/editorRuntime';
 
 const VIEWPORT_WIDTHS = {
@@ -47,6 +48,9 @@ export function SharePreviewPage() {
   const [activePageUrl, setActivePageUrl] = useState('');
   const [compareMode, setCompareMode] = useState('proposed'); // 'proposed' | 'original'
   const [viewport, setViewport] = useState('desktop');
+  const [pageSnapshots, setPageSnapshots] = useState({}); // { [pageId]: html }
+  const [pageLoadingProgress, setPageLoadingProgress] = useState(null);
+  const [pageLoadError, setPageLoadError] = useState('');
 
   async function fetchShare(pwd = '') {
     setLoading(true);
@@ -55,6 +59,7 @@ export function SharePreviewPage() {
       const headers = pwd ? { 'x-share-password': pwd } : {};
       const res = await api.get(`/shares/${token}`, { headers });
       setData(res.data);
+      setPageSnapshots({});
       setPasswordRequired(false);
       const firstPage = res.data.pages?.[0]?.originalUrl || res.data.project?.originalUrl || '';
       setActivePageUrl(firstPage);
@@ -79,15 +84,49 @@ export function SharePreviewPage() {
     return data.pages.find((p) => p.originalUrl === activePageUrl) || data.pages[0];
   }, [data, activePageUrl]);
 
+  // Lazy-load ONLY the currently viewed shared page in safe packets
+  useEffect(() => {
+    if (!activePage?._id || !activePage?.hasSnapshot) return;
+    if (pageSnapshots[activePage._id] !== undefined) return;
+    let cancelled = false;
+    setPageLoadError('');
+    const headers = password ? { 'x-share-password': password } : {};
+    fetchChunkedSnapshot({
+      endpoint: `/shares/${token}/pages/${activePage._id}/chunk`,
+      snapshotMeta: activePage.snapshotMeta || { totalChunks: 1, totalLength: 0 },
+      headers,
+      onProgress: (progress) => {
+        if (!cancelled) setPageLoadingProgress(progress);
+      },
+    })
+      .then((html) => {
+        if (cancelled) return;
+        setPageSnapshots((prev) => ({ ...prev, [activePage._id]: html }));
+        setPageLoadingProgress(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setPageLoadingProgress(null);
+        setPageLoadError(err.response?.data?.error || err.message || 'Could not load page packets.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePage?._id, activePage?.hasSnapshot, token, password, pageSnapshots]);
+
+  const activeSnapshotHtml = activePage?._id
+    ? activePage.snapshotHtml || pageSnapshots[activePage._id] || ''
+    : '';
+
   const activePagePatches = useMemo(() => {
     if (!data?.changes) return [];
     return data.changes.filter((c) => !c.pageUrl || c.pageUrl === activePage?.originalUrl);
   }, [data, activePage]);
 
   const srcDocHtml = useMemo(() => {
-    if (!activePage?.snapshotHtml) return '';
-    return buildInjectedEditorHtml(activePage.snapshotHtml, { mode: 'readonly' });
-  }, [activePage?.snapshotHtml]);
+    if (!activeSnapshotHtml) return '';
+    return buildInjectedEditorHtml(activeSnapshotHtml, { mode: 'readonly' });
+  }, [activeSnapshotHtml]);
 
   useEffect(() => {
     if (!iframeRef.current?.contentWindow) return;
@@ -286,7 +325,7 @@ export function SharePreviewPage() {
             </div>
           )}
 
-          {activePage?.snapshotHtml ? (
+          {activeSnapshotHtml ? (
             <div
               style={{ width: VIEWPORT_WIDTHS[viewport] || '100%', maxWidth: '100%' }}
               className="bg-white rounded-xl border border-slate-200 shadow-lg overflow-hidden flex-1 min-h-[520px] w-full"
@@ -298,6 +337,31 @@ export function SharePreviewPage() {
                 sandbox="allow-same-origin allow-scripts"
                 className="w-full h-full border-0 bg-white"
               />
+            </div>
+          ) : activePage?.hasSnapshot && !pageLoadError ? (
+            <div className="m-auto bg-white p-8 rounded-2xl border border-slate-200 text-center max-w-sm w-full space-y-3 shadow-sm">
+              <Loader2 className="w-7 h-7 animate-spin text-blue-600 mx-auto" />
+              <p className="text-sm font-semibold text-slate-900">
+                {pageLoadingProgress
+                  ? `Loading Page (${pageLoadingProgress.loaded}/${pageLoadingProgress.total} packets)`
+                  : 'Loading page preview...'}
+              </p>
+              {pageLoadingProgress && pageLoadingProgress.total > 0 && (
+                <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-blue-600 transition-all duration-200"
+                    style={{
+                      width: `${Math.min(100, Math.round((pageLoadingProgress.loaded / pageLoadingProgress.total) * 100))}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          ) : pageLoadError ? (
+            <div className="m-auto bg-white p-8 rounded-2xl border border-red-200 text-center max-w-md space-y-2">
+              <AlertTriangle className="w-8 h-8 text-red-500 mx-auto" />
+              <p className="text-sm font-semibold text-slate-900">Could Not Load Page Snapshot</p>
+              <p className="text-xs text-slate-600">{pageLoadError}</p>
             </div>
           ) : (
             <div className="m-auto bg-white p-8 rounded-2xl border border-slate-200 text-center max-w-md space-y-2">

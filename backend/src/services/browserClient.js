@@ -53,22 +53,52 @@ async function callWorkerHttp(path, method = 'POST', body = undefined) {
   return data;
 }
 
+async function reassembleIfChunked(result, fallbackSessionId) {
+  if (!result?.snapshotChunked || !result?.snapshotMeta) return result;
+  const sessionId = result.sessionId || fallbackSessionId;
+  const { totalChunks, chunkSize } = result.snapshotMeta;
+  const parts = [];
+  for (let i = 0; i < totalChunks; i++) {
+    const query = new URLSearchParams({ index: String(i), size: String(chunkSize) }).toString();
+    const packet = await callWorkerHttp(
+      `/sessions/${encodeURIComponent(sessionId)}/snapshot-chunk?${query}`,
+      'GET'
+    );
+    parts.push(packet.chunk || '');
+  }
+  const { snapshotChunked: _c, snapshotMeta: _m, ...rest } = result;
+  return {
+    ...rest,
+    snapshotHtml: parts.join(''),
+  };
+}
+
 export const browserClient = {
   async createSession(payload) {
     const q = getQueue();
     if (q && process.env.USE_BULLMQ === 'true') {
       const job = await q.queue.add('createSession', { action: 'createSession', payload });
-      return job.waitUntilFinished(q.queueEvents, 35000);
+      const res = await job.waitUntilFinished(q.queueEvents, 35000);
+      return reassembleIfChunked(res, payload.sessionId);
     }
-    return callWorkerHttp('/sessions', 'POST', payload);
+    const res = await callWorkerHttp('/sessions', 'POST', payload);
+    return reassembleIfChunked(res, payload.sessionId);
   },
 
   async navigate(sessionId, payload) {
-    return callWorkerHttp(`/sessions/${encodeURIComponent(sessionId)}/navigate`, 'POST', payload);
+    const res = await callWorkerHttp(`/sessions/${encodeURIComponent(sessionId)}/navigate`, 'POST', payload);
+    return reassembleIfChunked(res, sessionId);
   },
 
   async capturePage(sessionId, payload = {}) {
-    return callWorkerHttp(`/sessions/${encodeURIComponent(sessionId)}/capture`, 'POST', payload);
+    const res = await callWorkerHttp(`/sessions/${encodeURIComponent(sessionId)}/capture`, 'POST', payload);
+    return reassembleIfChunked(res, sessionId);
+  },
+
+  async getSnapshotChunk(sessionId, index = 0, size = undefined) {
+    const params = new URLSearchParams({ index: String(index) });
+    if (size !== undefined) params.set('size', String(size));
+    return callWorkerHttp(`/sessions/${encodeURIComponent(sessionId)}/snapshot-chunk?${params.toString()}`, 'GET');
   },
 
   async setViewport(sessionId, payload) {

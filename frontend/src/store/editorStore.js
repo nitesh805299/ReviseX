@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { api } from '../lib/api';
+import { resolveSnapshotFromResponse } from '../lib/chunkLoader';
 
 let autosaveTimer = null;
 
@@ -31,6 +32,7 @@ export const useEditorStore = create((set, get) => ({
   session: null,
   sessionLoading: false,
   captureLoading: false,
+  loadProgress: null,
   sessionError: null,
   navError: null,
   lastFailedUrl: null,
@@ -66,6 +68,7 @@ export const useEditorStore = create((set, get) => ({
       session: null,
       sessionLoading: false,
       captureLoading: false,
+      loadProgress: null,
       sessionError: null,
       navError: null,
       lastFailedUrl: null,
@@ -82,7 +85,7 @@ export const useEditorStore = create((set, get) => ({
   },
 
   loadProjectAndStartSession: async (projectId) => {
-    set({ sessionLoading: true, sessionError: null, navError: null, lastFailedUrl: null });
+    set({ sessionLoading: true, loadProgress: null, sessionError: null, navError: null, lastFailedUrl: null });
     try {
       const [{ data: projData }, { data: assetData }] = await Promise.all([
         api.get(`/projects/${projectId}`),
@@ -122,15 +125,22 @@ export const useEditorStore = create((set, get) => ({
         viewport: get().viewport,
       });
 
+      const snapshotHtml = await resolveSnapshotFromResponse({
+        data: sessData,
+        projectId,
+        onProgress: (progress) => set({ loadProgress: progress }),
+      });
+
       set({
         session: sessData.session,
         activePageId: sessData.page?._id || firstPage?._id,
         activePageUrl: sessData.page?.originalUrl || project.originalUrl,
-        snapshotHtml: sessData.snapshotHtml || '',
+        snapshotHtml,
         layers: sessData.layers || [],
         navLinks: sessData.navLinks || [],
         streamFrame: sessData.thumbnail || null,
         sessionLoading: false,
+        loadProgress: null,
         navError: null,
       });
 
@@ -143,7 +153,7 @@ export const useEditorStore = create((set, get) => ({
     } catch (err) {
       const message =
         err.response?.data?.error || err.message || 'Unable to load website inside isolated browser.';
-      set({ sessionLoading: false, sessionError: message });
+      set({ sessionLoading: false, loadProgress: null, sessionError: message });
     }
   },
 
@@ -178,16 +188,23 @@ export const useEditorStore = create((set, get) => ({
       const shouldPush =
         pushHistory && prevUrl && normalizeUrlKey(prevUrl) !== normalizeUrlKey(nextUrl);
 
+      const nextSnapshotHtml = await resolveSnapshotFromResponse({
+        data,
+        projectId: project?._id || session.projectId,
+        onProgress: (progress) => set({ loadProgress: progress }),
+      });
+
       set({
         session: data.session,
         activePageId: data.page?._id,
         activePageUrl: nextUrl,
-        snapshotHtml: data.snapshotHtml,
+        snapshotHtml: nextSnapshotHtml,
         layers: data.layers || [],
         navLinks: data.navLinks || [],
         navHistory: shouldPush ? [...navHistory.slice(-19), prevUrl] : navHistory,
         streamFrame: data.thumbnail || null,
         sessionLoading: false,
+        loadProgress: null,
         navError: null,
         lastFailedUrl: null,
         viewMode: 'dom',
@@ -208,17 +225,23 @@ export const useEditorStore = create((set, get) => ({
       if (cachedMeta && project) {
         try {
           const { data: cached } = await api.get(`/projects/${project._id}/pages/${cachedMeta._id}`);
-          if (cached.page?.snapshotHtml) {
+          const cachedHtml = await resolveSnapshotFromResponse({
+            data: { ...cached, snapshotHtml: cached.page?.snapshotHtml },
+            projectId: project._id,
+            onProgress: (progress) => set({ loadProgress: progress }),
+          });
+          if (cachedHtml) {
             const shouldPush =
               pushHistory && prevUrl && normalizeUrlKey(prevUrl) !== normalizeUrlKey(cached.page.originalUrl);
             set({
               activePageId: cached.page._id,
               activePageUrl: cached.page.originalUrl,
-              snapshotHtml: cached.page.snapshotHtml,
+              snapshotHtml: cachedHtml,
               layers: cached.page.layers || [],
               navLinks: cached.page.navLinks || [],
               navHistory: shouldPush ? [...navHistory.slice(-19), prevUrl] : navHistory,
               sessionLoading: false,
+              loadProgress: null,
               navError: `Live refresh failed (${message}). Showing saved snapshot of this page.`,
               lastFailedUrl: targetUrl,
               viewMode: 'dom',
@@ -233,12 +256,14 @@ export const useEditorStore = create((set, get) => ({
       if (hasExistingPage) {
         set({
           sessionLoading: false,
+          loadProgress: null,
           navError: message,
           lastFailedUrl: targetUrl,
         });
       } else {
         set({
           sessionLoading: false,
+          loadProgress: null,
           sessionError: message,
           lastFailedUrl: targetUrl,
         });
@@ -266,15 +291,21 @@ export const useEditorStore = create((set, get) => ({
     set({ captureLoading: true, sessionError: null, selectedElement: null });
     try {
       const { data } = await api.post(`/browser/sessions/${session._id}/capture`);
+      const capturedHtml = await resolveSnapshotFromResponse({
+        data,
+        projectId: project?._id || session.projectId,
+        onProgress: (progress) => set({ loadProgress: progress }),
+      });
       set({
         session: data.session,
         activePageId: data.page?._id,
         activePageUrl: data.page?.originalUrl || data.session?.currentUrl || get().activePageUrl,
-        snapshotHtml: data.snapshotHtml,
+        snapshotHtml: capturedHtml,
         layers: data.layers || [],
         navLinks: data.navLinks || [],
         streamFrame: data.thumbnail || null,
         captureLoading: false,
+        loadProgress: null,
         viewMode: 'dom',
         compareView: 'edited',
         mode: 'edit',
@@ -286,6 +317,7 @@ export const useEditorStore = create((set, get) => ({
     } catch (err) {
       set({
         captureLoading: false,
+        loadProgress: null,
         sessionError:
           err.response?.data?.error || 'Could not capture the current page for editing.',
       });
