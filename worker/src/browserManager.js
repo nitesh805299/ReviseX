@@ -217,6 +217,31 @@ export class BrowserSessionManager {
       throw err;
     }
 
+    // Step-scroll through the page so scroll-reveal animations (Framer Motion, AOS, GSAP,
+    // IntersectionObserver counters) and lazy sections settle naturally before snapshot capture.
+    await page
+      .evaluate(async () => {
+        const docHeight = Math.max(
+          document.body?.scrollHeight || 0,
+          document.documentElement?.scrollHeight || 0
+        );
+        const step = Math.max(500, Math.floor((window.innerHeight || 900) * 0.85));
+        const maxSteps = 12;
+        if (docHeight <= (window.innerHeight || 900) * 1.1) return;
+
+        let y = step;
+        for (let i = 0; i < maxSteps && y < docHeight; i++) {
+          window.scrollTo({ top: y, behavior: 'instant' });
+          await new Promise((r) => setTimeout(r, 110));
+          y += step;
+        }
+        window.scrollTo({ top: docHeight, behavior: 'instant' });
+        await new Promise((r) => setTimeout(r, 160));
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        await new Promise((r) => setTimeout(r, 250));
+      })
+      .catch(() => {});
+
     // Extract baseline snapshot (with stable data-revisex-id tags)
     const snapshot = await extractPageSnapshot(page, finalUrl, { includeElements });
 

@@ -513,6 +513,43 @@ export async function extractPageSnapshot(page, baseUrl, options = {}) {
       }
     });
 
+    // Reveal scroll-animated elements (e.g. Framer Motion / AOS / GSAP) that remain stuck at opacity: 0
+    // after scripts are stripped, while keeping intentionally hidden overlays, modals, and stacked slides hidden.
+    clone.querySelectorAll('[style*="opacity"], [data-aos], [data-sal], [data-reveal]').forEach((el) => {
+      if (el.getAttribute('aria-hidden') === 'true') return;
+      const role = (el.getAttribute('role') || '').toLowerCase();
+      if (role === 'dialog' || role === 'tooltip' || role === 'menu' || el.getAttribute('aria-modal') === 'true') {
+        return;
+      }
+      const rawStyle = el.getAttribute('style') || '';
+      const isOpacityZero = /opacity\s*:\s*0(?:\.0+)?(?:\s*;|\s*$|\s*!important)/i.test(rawStyle);
+      const hasAos = el.hasAttribute('data-aos') || el.hasAttribute('data-sal') || el.hasAttribute('data-reveal');
+      if (!isOpacityZero && !hasAos) return;
+
+      const cls = String(el.getAttribute('class') || '');
+      // Skip full-bleed stacked carousel/background slides (e.g. "absolute inset-0") that have no text
+      const textLen = (el.textContent || '').replace(/\s+/g, ' ').trim().length;
+      if (textLen === 0 && (cls.includes('inset-0') || cls.includes('pointer-events-none'))) {
+        return;
+      }
+      if (isOpacityZero) {
+        const hasRevealHint =
+          hasAos ||
+          /translate[XY3d]*\s*\(/i.test(rawStyle) ||
+          /scale\s*\(/i.test(rawStyle) ||
+          (textLen > 0 && !cls.includes('invisible') && !cls.includes('hidden'));
+        if (!hasRevealHint) return;
+      }
+
+      el.style.opacity = '1';
+      if (/translate[XY3d]*\s*\(/i.test(rawStyle) || /scale\s*\(/i.test(rawStyle)) {
+        el.style.transform = 'none';
+      }
+      if (hasAos) {
+        el.classList.add('aos-animate');
+      }
+    });
+
     // Inject <base> and runtime CSS-in-JS rules inside <head>
     let head = clone.querySelector('head');
     if (!head) {

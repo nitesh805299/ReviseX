@@ -100,6 +100,8 @@ describe('Worker Browser Rendering & Patch Replay POC', () => {
               <p class="lead">Original paragraph text for editing.</p>
               <img id="hero-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Hero" />
               <button class="cta-btn">Get Started</button>
+              <div id="reveal-card" style="opacity: 0; transform: translateY(24px);">Revealed Scroll Section</div>
+              <div id="hidden-modal" role="dialog" style="opacity: 0;">Hidden Modal</div>
             </main>
             <script>window.__untrustedScriptExecuted = true;</script>
           </body>
@@ -141,6 +143,8 @@ describe('Worker Browser Rendering & Patch Replay POC', () => {
     expect(result.title).toBe('Fixture Site');
     expect(result.snapshotHtml).not.toContain('<script>');
     expect(result.snapshotHtml).toContain('Original Hero Heading');
+    expect(result.snapshotHtml).toMatch(/id="reveal-card"[^>]*style="[^"]*opacity:\s*1/i);
+    expect(result.snapshotHtml).toMatch(/id="hidden-modal"[^>]*style="[^"]*opacity:\s*0/i);
     expect(result.thumbnail).toMatch(/^data:image\/jpeg;base64,/);
     expect(result.navLinks.some((l) => l.pathname === '/about')).toBe(true);
 
