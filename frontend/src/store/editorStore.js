@@ -7,6 +7,18 @@ function makeClientId() {
   return `chg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function normalizeUrlKey(url) {
+  if (!url) return '';
+  try {
+    const u = new URL(url);
+    u.hash = '';
+    const cleanPath = (u.pathname || '/').replace(/\/+$/, '') || '/';
+    return `${u.origin}${cleanPath}${u.search}`;
+  } catch {
+    return String(url).trim();
+  }
+}
+
 export const useEditorStore = create((set, get) => ({
   project: null,
   pages: [],
@@ -15,10 +27,13 @@ export const useEditorStore = create((set, get) => ({
   snapshotHtml: '',
   layers: [],
   navLinks: [],
+  navHistory: [],
   session: null,
   sessionLoading: false,
   captureLoading: false,
   sessionError: null,
+  navError: null,
+  lastFailedUrl: null,
 
   mode: 'edit', // 'edit' | 'preview'
   compareView: 'edited', // 'edited' | 'original'
@@ -47,10 +62,13 @@ export const useEditorStore = create((set, get) => ({
       snapshotHtml: '',
       layers: [],
       navLinks: [],
+      navHistory: [],
       session: null,
       sessionLoading: false,
       captureLoading: false,
       sessionError: null,
+      navError: null,
+      lastFailedUrl: null,
       selectedElement: null,
       compareView: 'edited',
       patches: [],
@@ -64,7 +82,7 @@ export const useEditorStore = create((set, get) => ({
   },
 
   loadProjectAndStartSession: async (projectId) => {
-    set({ sessionLoading: true, sessionError: null });
+    set({ sessionLoading: true, sessionError: null, navError: null, lastFailedUrl: null });
     try {
       const [{ data: projData }, { data: assetData }] = await Promise.all([
         api.get(`/projects/${projectId}`),
@@ -88,9 +106,10 @@ export const useEditorStore = create((set, get) => ({
         assets: assetData.assets || [],
         activePageId: firstPage?._id || null,
         activePageUrl: firstPage?.originalUrl || project.originalUrl,
-        snapshotHtml: firstPage?.snapshotHtml || '',
-        layers: firstPage?.layers || [],
+        snapshotHtml: '',
+        layers: [],
         navLinks: firstPage?.navLinks || [],
+        navHistory: [],
         undoStack: [],
         redoStack: [],
         saveStatus: 'saved',
@@ -112,9 +131,10 @@ export const useEditorStore = create((set, get) => ({
         navLinks: sessData.navLinks || [],
         streamFrame: sessData.thumbnail || null,
         sessionLoading: false,
+        navError: null,
       });
 
-      // Refresh pages list
+      // Refresh lightweight pages list
       const { data: refreshed } = await api.get(`/projects/${projectId}`);
       set({
         pages: refreshed.pages || [],
@@ -127,34 +147,117 @@ export const useEditorStore = create((set, get) => ({
     }
   },
 
-  navigateToUrl: async (targetUrl) => {
-    const { session, project } = get();
-    if (!session) return;
-    set({ sessionLoading: true, sessionError: null, selectedElement: null });
+  clearNavError: () => set({ navError: null, lastFailedUrl: null }),
+
+  navigateToUrl: async (targetUrl, options = {}) => {
+    const { pushHistory = true, fallbackPageId = null } = options;
+    const { session, project, activePageUrl, snapshotHtml, navHistory, pages } = get();
+    if (!targetUrl) return;
+    if (!session) {
+      if (project) {
+        await get().loadProjectAndStartSession(project._id);
+      }
+      return;
+    }
+
+    const prevUrl = activePageUrl;
+    const hasExistingPage = Boolean(snapshotHtml);
+    set({
+      sessionLoading: true,
+      sessionError: hasExistingPage ? null : null,
+      navError: null,
+      lastFailedUrl: null,
+      selectedElement: null,
+    });
+
     try {
       const { data } = await api.post(`/browser/sessions/${session._id}/navigate`, {
         url: targetUrl,
       });
+      const nextUrl = data.page?.originalUrl || targetUrl;
+      const shouldPush =
+        pushHistory && prevUrl && normalizeUrlKey(prevUrl) !== normalizeUrlKey(nextUrl);
+
       set({
         session: data.session,
         activePageId: data.page?._id,
-        activePageUrl: data.page?.originalUrl || targetUrl,
+        activePageUrl: nextUrl,
         snapshotHtml: data.snapshotHtml,
         layers: data.layers || [],
         navLinks: data.navLinks || [],
+        navHistory: shouldPush ? [...navHistory.slice(-19), prevUrl] : navHistory,
         streamFrame: data.thumbnail || null,
         sessionLoading: false,
+        navError: null,
+        lastFailedUrl: null,
+        viewMode: 'dom',
       });
       if (project) {
         const { data: refreshed } = await api.get(`/projects/${project._id}`);
         set({ pages: refreshed.pages || [] });
       }
     } catch (err) {
-      set({
-        sessionLoading: false,
-        sessionError: err.response?.data?.error || 'Navigation failed in isolated browser.',
-      });
+      const message =
+        err.response?.data?.error || err.message || 'Navigation failed in isolated browser.';
+
+      // If this is a previously captured page and live navigation failed, fall back to cached snapshot
+      const cachedMeta =
+        (fallbackPageId && pages.find((p) => p._id === fallbackPageId)) ||
+        pages.find((p) => normalizeUrlKey(p.originalUrl) === normalizeUrlKey(targetUrl));
+
+      if (cachedMeta && project) {
+        try {
+          const { data: cached } = await api.get(`/projects/${project._id}/pages/${cachedMeta._id}`);
+          if (cached.page?.snapshotHtml) {
+            const shouldPush =
+              pushHistory && prevUrl && normalizeUrlKey(prevUrl) !== normalizeUrlKey(cached.page.originalUrl);
+            set({
+              activePageId: cached.page._id,
+              activePageUrl: cached.page.originalUrl,
+              snapshotHtml: cached.page.snapshotHtml,
+              layers: cached.page.layers || [],
+              navLinks: cached.page.navLinks || [],
+              navHistory: shouldPush ? [...navHistory.slice(-19), prevUrl] : navHistory,
+              sessionLoading: false,
+              navError: `Live refresh failed (${message}). Showing saved snapshot of this page.`,
+              lastFailedUrl: targetUrl,
+              viewMode: 'dom',
+            });
+            return;
+          }
+        } catch {
+          // ignore fallback read error and surface original navigation error
+        }
+      }
+
+      if (hasExistingPage) {
+        set({
+          sessionLoading: false,
+          navError: message,
+          lastFailedUrl: targetUrl,
+        });
+      } else {
+        set({
+          sessionLoading: false,
+          sessionError: message,
+          lastFailedUrl: targetUrl,
+        });
+      }
     }
+  },
+
+  goBackPage: async () => {
+    const { navHistory } = get();
+    if (navHistory.length === 0) return;
+    const prevUrl = navHistory[navHistory.length - 1];
+    set({ navHistory: navHistory.slice(0, -1) });
+    await get().navigateToUrl(prevUrl, { pushHistory: false });
+  },
+
+  reloadCurrentPage: async () => {
+    const { activePageUrl } = get();
+    if (!activePageUrl) return;
+    await get().navigateToUrl(activePageUrl, { pushHistory: false });
   },
 
   captureCurrentPage: async () => {

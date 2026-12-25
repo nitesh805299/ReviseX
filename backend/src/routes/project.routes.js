@@ -1,4 +1,5 @@
 import express from 'express';
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { Project } from '../models/Project.js';
 import { Page } from '../models/Page.js';
@@ -82,7 +83,10 @@ router.get('/', async (req, res, next) => {
 router.get('/:id', requireProjectOwner, async (req, res, next) => {
   try {
     const [pages, changes, revisions] = await Promise.all([
-      Page.find({ projectId: req.project._id }).sort({ createdAt: 1 }).lean(),
+      Page.find({ projectId: req.project._id })
+        .select('-snapshotHtml -elements -layers')
+        .sort({ createdAt: 1 })
+        .lean(),
       Change.find({ projectId: req.project._id }).sort({ createdAt: 1 }).lean(),
       Revision.find({ projectId: req.project._id }).sort({ revisionNumber: -1 }).lean(),
     ]);
@@ -95,6 +99,24 @@ router.get('/:id', requireProjectOwner, async (req, res, next) => {
     });
   } catch (err) {
     next(err);
+  }
+});
+
+router.get('/:id/pages/:pageId', requireProjectOwner, async (req, res, next) => {
+  try {
+    const { pageId } = req.params;
+    if (!mongoose.isValidObjectId(pageId)) {
+      return res.status(400).json({ error: 'Invalid page ID' });
+    }
+    const page = await Page.findOne({ _id: pageId, projectId: req.project._id })
+      .select('-elements')
+      .lean();
+    if (!page) {
+      return res.status(404).json({ error: 'Page snapshot not found' });
+    }
+    return res.json({ page });
+  } catch (err) {
+    return next(err);
   }
 });
 

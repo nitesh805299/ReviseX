@@ -53,6 +53,7 @@ export function createWorkerApp(sessionManager = new BrowserSessionManager()) {
           viewport: z.enum(['desktop', 'tablet', 'mobile']).optional(),
           patches: z.array(z.any()).optional(),
           allowLoopbackForTest: z.boolean().optional(),
+          includeElements: z.boolean().optional(),
         })
         .parse(req.body);
       const result = await sessionManager.createSession(payload);
@@ -64,13 +65,19 @@ export function createWorkerApp(sessionManager = new BrowserSessionManager()) {
 
   app.post('/sessions/:sessionId/navigate', async (req, res, next) => {
     try {
-      const { url, patches } = z
+      const { url, patches, includeElements } = z
         .object({
           url: z.string().min(1),
           patches: z.array(z.any()).optional(),
+          includeElements: z.boolean().optional(),
         })
         .parse(req.body);
-      const result = await sessionManager.navigateAndExtract(req.params.sessionId, url, patches || []);
+      const result = await sessionManager.navigateAndExtract(
+        req.params.sessionId,
+        url,
+        patches || [],
+        { includeElements: includeElements ?? true }
+      );
       res.json(result);
     } catch (err) {
       next(err);
@@ -79,12 +86,17 @@ export function createWorkerApp(sessionManager = new BrowserSessionManager()) {
 
   app.post('/sessions/:sessionId/capture', async (req, res, next) => {
     try {
-      const { patches } = z
+      const { patches, includeElements } = z
         .object({
           patches: z.array(z.any()).optional(),
+          includeElements: z.boolean().optional(),
         })
         .parse(req.body || {});
-      const result = await sessionManager.captureCurrentPage(req.params.sessionId, patches || []);
+      const result = await sessionManager.captureCurrentPage(
+        req.params.sessionId,
+        patches || [],
+        { includeElements: includeElements ?? true }
+      );
       res.json(result);
     } catch (err) {
       next(err);

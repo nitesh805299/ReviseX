@@ -237,10 +237,12 @@ describe('ReviseX Full Backend & Worker Integration Tests', () => {
         projectId,
         viewport: 'desktop',
         allowLoopbackForTest: true,
+        includeElements: true,
       });
     expect(sessionRes.status).toBe(201);
     browserSessionId = sessionRes.body.session._id;
     expect(sessionRes.body.snapshotHtml).toContain('Build Better Products');
+    expect(sessionRes.body.page.snapshotHtml).toBeUndefined();
     expect(sessionRes.body.thumbnail).toMatch(/^data:image\/jpeg;base64,/);
 
     const h1El = Object.values(sessionRes.body.elements).find((e) => e.tagName === 'h1');
@@ -299,13 +301,33 @@ describe('ReviseX Full Backend & Worker Integration Tests', () => {
     expect(vpRes.status).toBe(200);
     expect(vpRes.body.viewport).toBe('mobile');
 
-    // Navigate to subpage
+    // Navigate to subpage (default omits heavy elements and does not duplicate snapshotHtml in page)
     const navRes = await request(app)
       .post(`/api/browser/sessions/${browserSessionId}/navigate`)
       .set('Authorization', `Bearer ${ownerToken}`)
       .send({ url: `${fixtureUrl}/pricing` });
     expect(navRes.status).toBe(200);
     expect(navRes.body.snapshotHtml).toContain('Pricing Plans');
+    expect(navRes.body.elements).toBeUndefined();
+    expect(navRes.body.page.snapshotHtml).toBeUndefined();
+    expect(navRes.body.page.layers).toBeUndefined();
+
+    // Project detail endpoint returns lightweight page metadata
+    const projRes = await request(app)
+      .get(`/api/projects/${projectId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(projRes.status).toBe(200);
+    expect(projRes.body.pages.length).toBeGreaterThanOrEqual(2);
+    expect(projRes.body.pages[0].snapshotHtml).toBeUndefined();
+    expect(projRes.body.pages[0].elements).toBeUndefined();
+
+    // Dedicated page endpoint fetches cached snapshot on demand
+    const cachedPageRes = await request(app)
+      .get(`/api/projects/${projectId}/pages/${navRes.body.page._id}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(cachedPageRes.status).toBe(200);
+    expect(cachedPageRes.body.page.snapshotHtml).toContain('Pricing Plans');
+    expect(cachedPageRes.body.page.elements).toBeUndefined();
 
     // Close session
     const closeRes = await request(app)

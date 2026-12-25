@@ -57,8 +57,9 @@ export async function detectCompatibilityIssues(page, responseStatus) {
  * Extracts a sanitized, self-contained HTML snapshot, stable element IDs + fingerprints,
  * navigation links, and a hierarchical layer tree from the live Playwright page.
  */
-export async function extractPageSnapshot(page, baseUrl) {
-  return page.evaluate((originUrl) => {
+export async function extractPageSnapshot(page, baseUrl, options = {}) {
+  const { includeElements = true } = options;
+  return page.evaluate(({ originUrl, includeElements: shouldIncludeElements }) => {
     const IGNORED_TAGS = new Set([
       'SCRIPT',
       'NOSCRIPT',
@@ -188,8 +189,7 @@ export async function extractPageSnapshot(page, baseUrl) {
         el.setAttribute('data-revisex-id', rxId);
       }
 
-      const fp = computeFingerprint(el);
-      const computed = window.getComputedStyle(el);
+      const fp = shouldIncludeElements ? computeFingerprint(el) : null;
       const isImage = el.tagName === 'IMG';
       const hasDirectText = Array.from(el.childNodes).some(
         (n) => n.nodeType === 3 && n.textContent.trim().length > 0
@@ -200,41 +200,43 @@ export async function extractPageSnapshot(page, baseUrl) {
           ? 'text'
           : 'container';
 
-      elementMap[rxId] = {
-        elementId: rxId,
-        fingerprint: fp,
-        editableType,
-        tagName: fp.tagName,
-        src: isImage ? el.currentSrc || el.getAttribute('src') || '' : undefined,
-        alt: isImage ? el.getAttribute('alt') || '' : undefined,
-        text: editableType === 'text' ? (el.innerText || '').trim() : undefined,
-        styles: {
-          color: computed.color,
-          backgroundColor: computed.backgroundColor,
-          borderColor: computed.borderColor,
-          fontSize: computed.fontSize,
-          fontFamily: computed.fontFamily,
-          fontWeight: computed.fontWeight,
-          textAlign: computed.textAlign,
-          lineHeight: computed.lineHeight,
-          letterSpacing: computed.letterSpacing,
-          width: computed.width,
-          height: computed.height,
-          borderRadius: computed.borderRadius,
-          display: computed.display,
-          visibility: computed.visibility,
-        },
-      };
+      if (shouldIncludeElements) {
+        const computed = window.getComputedStyle(el);
+        elementMap[rxId] = {
+          elementId: rxId,
+          fingerprint: fp,
+          editableType,
+          tagName: fp.tagName,
+          src: isImage ? el.currentSrc || el.getAttribute('src') || '' : undefined,
+          alt: isImage ? el.getAttribute('alt') || '' : undefined,
+          text: editableType === 'text' ? (el.innerText || '').trim() : undefined,
+          styles: {
+            color: computed.color,
+            backgroundColor: computed.backgroundColor,
+            borderColor: computed.borderColor,
+            fontSize: computed.fontSize,
+            fontFamily: computed.fontFamily,
+            fontWeight: computed.fontWeight,
+            textAlign: computed.textAlign,
+            lineHeight: computed.lineHeight,
+            letterSpacing: computed.letterSpacing,
+            width: computed.width,
+            height: computed.height,
+            borderRadius: computed.borderRadius,
+            display: computed.display,
+            visibility: computed.visibility,
+          },
+        };
+      }
 
-      return rxId;
+      return { rxId, tagName: el.tagName.toLowerCase(), editableType };
     }
 
     function buildLayerNode(el, depth = 0) {
       if (!el || el.nodeType !== 1 || IGNORED_TAGS.has(el.tagName) || depth > 6) return null;
-      const rxId = tagElement(el);
-      if (!rxId) return null;
+      const meta = tagElement(el);
+      if (!meta) return null;
 
-      const meta = elementMap[rxId];
       const children = [];
       for (const child of el.children) {
         const node = buildLayerNode(child, depth + 1);
@@ -247,7 +249,7 @@ export async function extractPageSnapshot(page, baseUrl) {
           : (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 28);
 
       return {
-        id: rxId,
+        id: meta.rxId,
         tagName: meta.tagName,
         editableType: meta.editableType,
         label: labelText ? `${meta.tagName} · ${labelText}` : meta.tagName,
@@ -270,48 +272,111 @@ export async function extractPageSnapshot(page, baseUrl) {
           tagElement(el);
         }
       }
+      if (!shouldIncludeElements) {
+        counter = document.body.querySelectorAll('[data-revisex-id]').length;
+      }
     }
 
-    // Collect navigable same-origin links
+    // Collect navigable same-site links (same registrable domain, including subdomains like en.wikipedia.org)
+    const MULTI_PART_TLDS = new Set([
+      'co.uk', 'org.uk', 'ac.uk', 'gov.uk',
+      'co.in', 'net.in', 'org.in', 'gov.in', 'ac.in',
+      'com.au', 'net.au', 'org.au',
+      'co.jp', 'co.nz', 'com.br', 'com.sg', 'co.za',
+    ]);
+    const ASSET_EXT_RE = /\.(pdf|zip|rar|7z|tar|gz|png|jpe?g|webp|gif|svg|ico|mp4|webm|mp3|wav|docx?|xlsx?|pptx?|csv|xml|json)$/i;
+
+    function getRegistrableDomain(hostname) {
+      const host = String(hostname || '').toLowerCase().replace(/\.$/, '');
+      if (!host || /^(\d+\.){3}\d+$/.test(host) || host.includes(':')) return host;
+      const parts = host.split('.');
+      if (parts.length <= 2) return host;
+      const lastTwo = parts.slice(-2).join('.');
+      if (MULTI_PART_TLDS.has(lastTwo) && parts.length >= 3) {
+        return parts.slice(-3).join('.');
+      }
+      return lastTwo;
+    }
+
+    function normalizeNavKey(urlObj) {
+      const cleanPath = (urlObj.pathname || '/').replace(/\/+$/, '') || '/';
+      return `${urlObj.origin}${cleanPath}${urlObj.search}`;
+    }
+
     const navLinks = [];
-    const seenUrls = new Set();
-    let parsedOrigin = '';
+    const seenKeys = new Set();
+    let baseParsed = null;
     try {
-      parsedOrigin = new URL(originUrl).origin;
+      baseParsed = new URL(originUrl);
+      seenKeys.add(normalizeNavKey(baseParsed));
     } catch {
-      parsedOrigin = window.location.origin;
-    }
-
-    for (const a of document.querySelectorAll('a[href]')) {
       try {
-        const resolved = new URL(a.getAttribute('href'), originUrl);
-        if (
-          (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
-          resolved.origin === parsedOrigin &&
-          !seenUrls.has(resolved.href)
-        ) {
-          seenUrls.add(resolved.href);
-          navLinks.push({
-            url: resolved.href,
-            label: (a.innerText || a.getAttribute('aria-label') || resolved.pathname).trim().slice(0, 50) || '/',
-            pathname: resolved.pathname,
-          });
-        }
+        baseParsed = new URL(window.location.href);
+        seenKeys.add(normalizeNavKey(baseParsed));
+      } catch {}
+    }
+    const baseDomain = baseParsed ? getRegistrableDomain(baseParsed.hostname) : '';
+    const baseOrigin = baseParsed ? baseParsed.origin : window.location.origin;
+
+    // Prioritize header/nav/navigation anchors before body anchors
+    const prioritizedAnchors = [
+      ...Array.from(document.querySelectorAll('header a[href], nav a[href], [role="navigation"] a[href]')),
+      ...Array.from(document.querySelectorAll('a[href]')),
+    ];
+
+    for (const a of prioritizedAnchors) {
+      const rawHref = (a.getAttribute('href') || '').trim();
+      if (!rawHref || rawHref.startsWith('#') || /^(mailto|tel|javascript|data|blob):/i.test(rawHref)) {
+        continue;
+      }
+      try {
+        const resolved = new URL(rawHref, originUrl);
+        if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') continue;
+        if (ASSET_EXT_RE.test(resolved.pathname)) continue;
+
+        const targetDomain = getRegistrableDomain(resolved.hostname);
+        if (baseDomain && targetDomain !== baseDomain && resolved.origin !== baseOrigin) continue;
+
+        resolved.hash = '';
+        const key = normalizeNavKey(resolved);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+
+        const imgAlt = a.querySelector('img[alt]')?.getAttribute('alt') || '';
+        const rawLabel =
+          (a.innerText || a.textContent || a.getAttribute('aria-label') || a.getAttribute('title') || imgAlt || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        const label = (rawLabel || (resolved.origin !== baseOrigin ? `${resolved.hostname}${resolved.pathname}` : resolved.pathname))
+          .slice(0, 60) || '/';
+
+        navLinks.push({
+          url: resolved.href,
+          label,
+          pathname: resolved.origin !== baseOrigin ? `${resolved.hostname}${resolved.pathname}` : resolved.pathname,
+        });
       } catch {
         // ignore invalid href
       }
-      if (navLinks.length >= 25) break;
+      if (navLinks.length >= 50) break;
     }
 
-    // Collect accessible stylesheet rules so styling renders faithfully even behind strict CORS
-    const inlinedStyles = [];
+    // Only capture CSSOM rules from <style> tags whose textContent is empty (CSS-in-JS insertRule sheets).
+    // External <link rel="stylesheet"> tags stay in <head> with absolute URLs instead of being duplicated inline!
+    const runtimeInlinedStyles = [];
     for (const sheet of Array.from(document.styleSheets || [])) {
       try {
-        if (sheet.cssRules) {
+        const owner = sheet.ownerNode;
+        const isEmptyStyleTag =
+          owner &&
+          owner.tagName === 'STYLE' &&
+          (!owner.textContent || owner.textContent.trim().length === 0);
+        if (!isEmptyStyleTag) continue;
+        if (sheet.cssRules && sheet.cssRules.length > 0) {
           const rulesText = Array.from(sheet.cssRules)
             .map((r) => r.cssText)
             .join('\n');
-          if (rulesText) inlinedStyles.push(rulesText);
+          if (rulesText) runtimeInlinedStyles.push(rulesText);
         }
       } catch {
         // Cross-origin stylesheet cannot be read via CSSOM; keep <link rel="stylesheet"> with absolute URL
@@ -321,10 +386,34 @@ export async function extractPageSnapshot(page, baseUrl) {
     // Clone document to sanitize HTML safely
     const clone = document.documentElement.cloneNode(true);
 
-    // Remove all scripts, noscripts, and dangerous meta tags
-    clone.querySelectorAll('script, noscript, meta[http-equiv="Content-Security-Policy"]').forEach((n) => n.remove());
+    // Remove scripts, noscripts, dangerous meta tags, and script preload noise
+    clone
+      .querySelectorAll(
+        'script, noscript, meta[http-equiv="Content-Security-Policy"], meta[http-equiv="refresh"], link[rel="preload"][as="script"], link[rel="modulepreload"], link[rel="prefetch"]'
+      )
+      .forEach((n) => n.remove());
 
-    // Strip inline event handlers and javascript: URIs
+    function resolveSrcset(srcsetVal) {
+      return srcsetVal
+        .split(',')
+        .map((part) => {
+          const trimmed = part.trim();
+          if (!trimmed) return '';
+          const pieces = trimmed.split(/\s+/);
+          const urlPart = pieces[0];
+          if (!urlPart || urlPart.startsWith('data:') || urlPart.startsWith('blob:')) return trimmed;
+          try {
+            pieces[0] = new URL(urlPart, originUrl).href;
+            return pieces.join(' ');
+          } catch {
+            return trimmed;
+          }
+        })
+        .filter(Boolean)
+        .join(', ');
+    }
+
+    // Strip inline event handlers, javascript: URIs, and resolve relative resource URLs
     clone.querySelectorAll('*').forEach((el) => {
       for (const attr of Array.from(el.attributes)) {
         const name = attr.name.toLowerCase();
@@ -336,20 +425,59 @@ export async function extractPageSnapshot(page, baseUrl) {
         }
       }
 
-      // Resolve relative URLs to absolute URLs
-      if (el.hasAttribute('src') && !el.getAttribute('src').startsWith('data:')) {
-        try {
-          el.setAttribute('src', new URL(el.getAttribute('src'), originUrl).href);
-        } catch {}
+      if (el.tagName === 'IMG') {
+        el.removeAttribute('loading');
+        el.removeAttribute('decoding');
+        const currentSrc = (el.getAttribute('src') || '').trim();
+        const lazySrc = (el.getAttribute('data-src') || el.getAttribute('data-lazy-src') || '').trim();
+        if (lazySrc && (!currentSrc || currentSrc.startsWith('data:image/gif') || currentSrc.startsWith('data:image/svg'))) {
+          el.setAttribute('src', lazySrc);
+        }
+        const lazySrcset = (el.getAttribute('data-srcset') || '').trim();
+        if (lazySrcset && !el.getAttribute('srcset')) {
+          el.setAttribute('srcset', lazySrcset);
+        }
       }
-      if (el.hasAttribute('href') && !el.getAttribute('href').startsWith('#')) {
-        try {
-          el.setAttribute('href', new URL(el.getAttribute('href'), originUrl).href);
-        } catch {}
+
+      if (el.tagName === 'LINK' && (el.getAttribute('rel') || '').toLowerCase().includes('stylesheet')) {
+        el.removeAttribute('integrity');
+        el.removeAttribute('crossorigin');
+      }
+
+      // Resolve relative URLs to absolute URLs
+      if (el.hasAttribute('src')) {
+        const val = (el.getAttribute('src') || '').trim();
+        if (val && !val.startsWith('data:') && !val.startsWith('blob:')) {
+          try {
+            el.setAttribute('src', new URL(val, originUrl).href);
+          } catch {}
+        }
+      }
+      if (el.hasAttribute('poster')) {
+        const val = (el.getAttribute('poster') || '').trim();
+        if (val && !val.startsWith('data:') && !val.startsWith('blob:')) {
+          try {
+            el.setAttribute('poster', new URL(val, originUrl).href);
+          } catch {}
+        }
+      }
+      if (el.hasAttribute('srcset')) {
+        const val = (el.getAttribute('srcset') || '').trim();
+        if (val) {
+          el.setAttribute('srcset', resolveSrcset(val));
+        }
+      }
+      if (el.hasAttribute('href')) {
+        const val = (el.getAttribute('href') || '').trim();
+        if (val && !val.startsWith('#') && !/^(mailto|tel|javascript|data|blob):/i.test(val)) {
+          try {
+            el.setAttribute('href', new URL(val, originUrl).href);
+          } catch {}
+        }
       }
     });
 
-    // Inject <base> and inlined CSS rules inside <head>
+    // Inject <base> and runtime CSS-in-JS rules inside <head>
     let head = clone.querySelector('head');
     if (!head) {
       head = document.createElement('head');
@@ -361,12 +489,10 @@ export async function extractPageSnapshot(page, baseUrl) {
     baseEl.setAttribute('href', originUrl);
     head.insertBefore(baseEl, head.firstChild);
 
-    if (inlinedStyles.length > 0) {
-      // Remove style/link tags that were already successfully inlined to avoid duplicate rules,
-      // while keeping external <link rel="stylesheet"> that threw SecurityError
+    if (runtimeInlinedStyles.length > 0) {
       const styleTag = document.createElement('style');
       styleTag.setAttribute('data-revisex-inlined', 'true');
-      styleTag.textContent = inlinedStyles.join('\n');
+      styleTag.textContent = runtimeInlinedStyles.join('\n');
       head.appendChild(styleTag);
     }
 
@@ -377,7 +503,7 @@ export async function extractPageSnapshot(page, baseUrl) {
       elements: elementMap,
       layers,
       navLinks,
-      elementCount: Object.keys(elementMap).length,
+      elementCount: shouldIncludeElements ? Object.keys(elementMap).length : counter,
     };
-  }, baseUrl);
+  }, { originUrl: baseUrl, includeElements });
 }

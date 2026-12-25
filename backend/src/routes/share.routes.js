@@ -137,7 +137,10 @@ router.get('/shares/:token', async (req, res, next) => {
     }
 
     const [pages, changes] = await Promise.all([
-      Page.find({ projectId: project._id }).sort({ createdAt: 1 }).lean(),
+      Page.find({ projectId: project._id })
+        .select('-elements -layers')
+        .sort({ createdAt: 1 })
+        .lean(),
       Change.find({ projectId: project._id }).sort({ createdAt: 1 }).lean(),
     ]);
 

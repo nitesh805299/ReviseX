@@ -107,11 +107,26 @@ export function SharePreviewPage() {
           { type: 'REVISEX_APPLY_PATCHES', patches: patchesToApply },
           '*'
         );
+      } else if (event.data?.type === 'REVISEX_NAVIGATE_LINK' && event.data?.url && data?.pages?.length) {
+        const norm = (u) => {
+          try {
+            const p = new URL(u);
+            p.hash = '';
+            return `${p.origin}${p.pathname.replace(/\/+$/, '') || '/'}${p.search}`;
+          } catch {
+            return String(u).trim();
+          }
+        };
+        const targetKey = norm(event.data.url);
+        const match = data.pages.find((p) => norm(p.originalUrl) === targetKey);
+        if (match) {
+          setActivePageUrl(match.originalUrl);
+        }
       }
     }
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, [compareMode, activePagePatches]);
+  }, [compareMode, activePagePatches, data?.pages]);
 
   if (loading) {
     return (

@@ -493,11 +493,59 @@ export function buildInjectedEditorHtml(snapshotHtml, options = {}) {
       const target = findEditableTarget(e.target);
       if (target) selectElement(target, true);
     } else {
-      // In preview or readonly mode, intercept link navigation and forward to parent
+      // In preview or readonly mode, intercept link navigation safely
       const anchor = e.target.closest('a[href]');
       if (anchor) {
-        e.preventDefault();
-        window.parent.postMessage({ type: 'REVISEX_NAVIGATE_LINK', url: anchor.href }, '*');
+        const rawHref = (anchor.getAttribute('href') || '').trim();
+        if (!rawHref || /^(mailto|tel|javascript|data|blob):/i.test(rawHref)) {
+          e.preventDefault();
+          return;
+        }
+        const baseHref = (document.querySelector('base') && document.querySelector('base').href) || window.location.href;
+        // Same-page hash navigation: scroll smoothly instead of reloading in Playwright
+        if (rawHref.startsWith('#')) {
+          e.preventDefault();
+          const targetId = rawHref.slice(1);
+          if (targetId) {
+            const targetEl = document.getElementById(targetId) || document.getElementsByName(targetId)[0];
+            if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+          return;
+        }
+        try {
+          const resolved = new URL(rawHref, baseHref);
+          const current = new URL(baseHref);
+          if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+            e.preventDefault();
+            return;
+          }
+          const samePath =
+            resolved.origin === current.origin &&
+            (resolved.pathname.replace(/\\/+$/, '') || '/') === (current.pathname.replace(/\\/+$/, '') || '/') &&
+            resolved.search === current.search;
+          if (samePath && resolved.hash) {
+            e.preventDefault();
+            const targetId = resolved.hash.slice(1);
+            const targetEl = targetId
+              ? document.getElementById(targetId) || document.getElementsByName(targetId)[0]
+              : null;
+            if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            else window.scrollTo({ top: 0, behavior: 'smooth' });
+            return;
+          }
+          if (samePath && !resolved.hash) {
+            e.preventDefault();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            return;
+          }
+          e.preventDefault();
+          resolved.hash = '';
+          window.parent.postMessage({ type: 'REVISEX_NAVIGATE_LINK', url: resolved.href }, '*');
+        } catch {
+          e.preventDefault();
+        }
       }
     }
   }, true);

@@ -9,6 +9,7 @@ import {
   Loader2,
   RefreshCw,
   RotateCw,
+  X,
 } from 'lucide-react';
 import { buildInjectedEditorHtml } from '../../lib/editorRuntime';
 import { useEditorStore } from '../../store/editorStore';
@@ -44,6 +45,9 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
     sessionLoading,
     captureLoading,
     sessionError,
+    navError,
+    lastFailedUrl,
+    navHistory,
     viewport,
     mode,
     compareView,
@@ -58,6 +62,9 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
     captureCurrentPage,
     applyChange,
     navigateToUrl,
+    goBackPage,
+    reloadCurrentPage,
+    clearNavError,
     loadProjectAndStartSession,
     setStreamFrame,
   } = useEditorStore();
@@ -68,10 +75,20 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
   const [liveInputText, setLiveInputText] = useState('');
   const [sendingAction, setSendingAction] = useState(false);
 
-  const pagePatches = useMemo(
-    () => patches.filter((p) => !p.pageUrl || p.pageUrl === activePageUrl),
-    [patches, activePageUrl]
-  );
+  const pagePatches = useMemo(() => {
+    const norm = (u) => {
+      if (!u) return '';
+      try {
+        const parsed = new URL(u);
+        parsed.hash = '';
+        return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '') || '/'}${parsed.search}`;
+      } catch {
+        return String(u).trim();
+      }
+    };
+    const activeNorm = norm(activePageUrl);
+    return patches.filter((p) => !p.pageUrl || norm(p.pageUrl) === activeNorm);
+  }, [patches, activePageUrl]);
 
   const effectiveMode = compareView === 'original' ? 'preview' : mode;
   const effectivePatches = useMemo(
@@ -83,6 +100,10 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
     () => buildInjectedEditorHtml(snapshotHtml, { mode: effectiveMode }),
     [snapshotHtml]
   );
+
+  useEffect(() => {
+    iframeReadyRef.current = false;
+  }, [srcDocHtml]);
 
   // Sync mode changes to iframe
   useEffect(() => {
@@ -213,8 +234,30 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
   return (
     <main className="flex-1 bg-slate-100/90 flex flex-col overflow-hidden relative">
       {/* Sub-bar showing current URL inside isolated browser */}
-      <div className="h-9 bg-white/90 border-b border-slate-200 px-4 flex items-center justify-between text-xs text-slate-500 shrink-0 gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="h-9 bg-white/90 border-b border-slate-200 px-3 flex items-center justify-between text-xs text-slate-500 shrink-0 gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {viewMode === 'dom' && (
+            <>
+              <button
+                type="button"
+                onClick={goBackPage}
+                disabled={navHistory.length === 0 || sessionLoading}
+                title="Go Back to Previous Page"
+                className="p-1 rounded hover:bg-slate-100 text-slate-600 disabled:opacity-35 shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={reloadCurrentPage}
+                disabled={!activePageUrl || sessionLoading}
+                title="Reload Current Page"
+                className="p-1 rounded hover:bg-slate-100 text-slate-600 disabled:opacity-35 shrink-0"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
           <Globe className="w-3.5 h-3.5 text-blue-600 shrink-0" />
           <span className="truncate font-mono text-[11px] text-slate-700">{activePageUrl}</span>
           {viewMode === 'stream' ? (
@@ -262,6 +305,35 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
           )}
         </div>
       </div>
+
+      {/* Non-blocking navigation error banner (keeps current working page visible) */}
+      {navError && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-center justify-between gap-3 text-xs text-amber-900 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="truncate">{navError}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {lastFailedUrl && (
+              <button
+                type="button"
+                onClick={() => navigateToUrl(lastFailedUrl, { pushHistory: false })}
+                className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-medium text-[11px]"
+              >
+                Retry Page
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={clearNavError}
+              title="Dismiss notice"
+              className="p-1 rounded hover:bg-amber-100 text-amber-700"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Live Interactive Login & Navigation Controls */}
       {viewMode === 'stream' && !sessionLoading && !sessionError && (

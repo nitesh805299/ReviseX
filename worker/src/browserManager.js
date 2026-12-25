@@ -81,7 +81,14 @@ export class BrowserSessionManager {
     return this.browser;
   }
 
-  async createSession({ sessionId, url, viewport = 'desktop', patches = [], allowLoopbackForTest = false }) {
+  async createSession({
+    sessionId,
+    url,
+    viewport = 'desktop',
+    patches = [],
+    allowLoopbackForTest = false,
+    includeElements = true,
+  }) {
     if (this.sessions.size >= MAX_CONCURRENT_SESSIONS) {
       await this.cleanupExpiredSessions(true);
       if (this.sessions.size >= MAX_CONCURRENT_SESSIONS) {
@@ -104,7 +111,7 @@ export class BrowserSessionManager {
       acceptDownloads: false,
       ignoreHTTPSErrors: false,
       userAgent:
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 ReviseXPreview/1.0',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
     });
 
     // Strict outgoing request & redirect SSRF guard inside the isolated browser context
@@ -152,7 +159,7 @@ export class BrowserSessionManager {
     this.sessions.set(sessionId, sessionRecord);
 
     try {
-      const result = await this.navigateAndExtract(sessionId, validated.url, patches);
+      const result = await this.navigateAndExtract(sessionId, validated.url, patches, { includeElements });
       return result;
     } catch (err) {
       await this.closeSession(sessionId);
@@ -160,7 +167,8 @@ export class BrowserSessionManager {
     }
   }
 
-  async navigateAndExtract(sessionId, targetUrl, patches = []) {
+  async navigateAndExtract(sessionId, targetUrl, patches = [], options = {}) {
+    const { includeElements = true } = options;
     const session = this.sessions.get(sessionId);
     if (!session) {
       const err = new Error('Browser session not found or expired.');
@@ -209,7 +217,7 @@ export class BrowserSessionManager {
     }
 
     // Extract baseline snapshot (with stable data-revisex-id tags)
-    const snapshot = await extractPageSnapshot(page, finalUrl);
+    const snapshot = await extractPageSnapshot(page, finalUrl, { includeElements });
 
     // Replay saved patches inside Playwright DOM for verification & thumbnail accuracy
     const replayResult = await replayPatchesInPlaywright(page, patches);
@@ -239,7 +247,8 @@ export class BrowserSessionManager {
     };
   }
 
-  async captureCurrentPage(sessionId, patches = []) {
+  async captureCurrentPage(sessionId, patches = [], options = {}) {
+    const { includeElements = true } = options;
     const session = this.sessions.get(sessionId);
     if (!session) {
       const err = new Error('Browser session not found or expired.');
@@ -268,7 +277,7 @@ export class BrowserSessionManager {
       throw err;
     }
 
-    const snapshot = await extractPageSnapshot(page, finalUrl);
+    const snapshot = await extractPageSnapshot(page, finalUrl, { includeElements });
     const matchingPatches = Array.isArray(patches)
       ? patches.filter((p) => !p.pageUrl || p.pageUrl === finalUrl)
       : [];

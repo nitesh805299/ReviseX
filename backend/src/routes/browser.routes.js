@@ -20,11 +20,49 @@ const createSessionSchema = z.object({
   url: z.string().optional(),
   viewport: z.enum(['desktop', 'tablet', 'mobile']).default('desktop'),
   allowLoopbackForTest: z.boolean().optional(),
+  includeElements: z.boolean().optional(),
 });
 
 const navigateSchema = z.object({
   url: z.string().min(1),
+  includeElements: z.boolean().optional(),
 });
+
+const captureSchema = z
+  .object({
+    includeElements: z.boolean().optional(),
+  })
+  .optional();
+
+function normalizeUrlVariants(url) {
+  if (!url) return [];
+  const variants = new Set([url]);
+  try {
+    const u = new URL(url);
+    u.hash = '';
+    const withoutSlash = u.pathname.replace(/\/+$/, '') || '/';
+    const withSlash = withoutSlash.endsWith('/') ? withoutSlash : `${withoutSlash}/`;
+    variants.add(`${u.origin}${withoutSlash}${u.search}`);
+    variants.add(`${u.origin}${withSlash}${u.search}`);
+    variants.add(u.toString());
+  } catch {
+    // ignore invalid URL
+  }
+  return Array.from(variants);
+}
+
+function serializePageMeta(pageDoc) {
+  return {
+    _id: pageDoc._id,
+    projectId: pageDoc.projectId,
+    originalUrl: pageDoc.originalUrl,
+    title: pageDoc.title,
+    viewport: pageDoc.viewport,
+    navLinks: pageDoc.navLinks || [],
+    createdAt: pageDoc.createdAt,
+    updatedAt: pageDoc.updatedAt,
+  };
+}
 
 const viewportSchema = z.object({
   viewport: z.enum(['desktop', 'tablet', 'mobile']),
@@ -62,7 +100,7 @@ async function getOwnedSession(sessionId, userId) {
 
 router.post('/sessions', validateBody(createSessionSchema), async (req, res, next) => {
   try {
-    const { projectId, url, viewport, allowLoopbackForTest } = req.validatedBody;
+    const { projectId, url, viewport, allowLoopbackForTest, includeElements = false } = req.validatedBody;
     if (!mongoose.isValidObjectId(projectId)) {
       return res.status(400).json({ error: 'Invalid project ID' });
     }
@@ -73,7 +111,10 @@ router.post('/sessions', validateBody(createSessionSchema), async (req, res, nex
     }
 
     const targetUrl = await validateProjectUrl(url || project.originalUrl, { allowLoopbackForTest });
-    const existingChanges = await Change.find({ projectId: project._id, pageUrl: targetUrl }).lean();
+    const existingChanges = await Change.find({
+      projectId: project._id,
+      pageUrl: { $in: normalizeUrlVariants(targetUrl) },
+    }).lean();
     const workerSessionId = `rx_${project._id}_${crypto.randomBytes(6).toString('hex')}`;
 
     const workerResult = await browserClient.createSession({
@@ -81,10 +122,24 @@ router.post('/sessions', validateBody(createSessionSchema), async (req, res, nex
       url: targetUrl,
       viewport,
       patches: existingChanges,
+      includeElements,
       allowLoopbackForTest:
         process.env.NODE_ENV === 'test' &&
         (allowLoopbackForTest === true || process.env.ALLOW_TEST_LOOPBACK === 'true'),
     });
+
+    // If the site redirected (e.g. apex -> www.), replay patches saved against the final URL
+    let finalReplayResult = workerResult.replayResult;
+    if (workerResult.url && workerResult.url !== targetUrl) {
+      const finalChanges = await Change.find({
+        projectId: project._id,
+        pageUrl: { $in: normalizeUrlVariants(workerResult.url) },
+      }).lean();
+      if (finalChanges.length > 0) {
+        const replayed = await browserClient.replayPatches(workerSessionId, finalChanges).catch(() => null);
+        if (replayed?.replayResult) finalReplayResult = replayed.replayResult;
+      }
+    }
 
     const vp = VIEWPORTS[viewport] || VIEWPORTS.desktop;
     const pageDoc = await Page.findOneAndUpdate(
@@ -94,7 +149,7 @@ router.post('/sessions', validateBody(createSessionSchema), async (req, res, nex
           title: workerResult.title,
           viewport: { preset: viewport, width: vp.width, height: vp.height },
           snapshotHtml: workerResult.snapshotHtml,
-          elements: workerResult.elements,
+          elements: includeElements ? workerResult.elements || {} : {},
           layers: workerResult.layers,
           navLinks: workerResult.navLinks,
         },
@@ -120,12 +175,12 @@ router.post('/sessions', validateBody(createSessionSchema), async (req, res, nex
 
     return res.status(201).json({
       session: sessionDoc,
-      page: pageDoc,
+      page: serializePageMeta(pageDoc),
       snapshotHtml: workerResult.snapshotHtml,
-      elements: workerResult.elements,
+      ...(includeElements ? { elements: workerResult.elements } : {}),
       layers: workerResult.layers,
       navLinks: workerResult.navLinks,
-      replayResult: workerResult.replayResult,
+      replayResult: finalReplayResult,
       thumbnail: workerResult.thumbnail,
     });
   } catch (err) {
@@ -171,15 +226,80 @@ async function callWithRehydrate(session, patches, workerFn) {
 router.post('/sessions/:id/navigate', validateBody(navigateSchema), async (req, res, next) => {
   try {
     const session = await getOwnedSession(req.params.id, req.user._id);
+    const { includeElements = false } = req.validatedBody;
     const validatedUrl = await validateProjectUrl(req.validatedBody.url, {
       allowLoopbackForTest: process.env.NODE_ENV === 'test',
     });
 
-    const pageChanges = await Change.find({ projectId: session.projectId, pageUrl: validatedUrl }).lean();
+    const pageChanges = await Change.find({
+      projectId: session.projectId,
+      pageUrl: { $in: normalizeUrlVariants(validatedUrl) },
+    }).lean();
     const workerResult = await callWithRehydrate(session, pageChanges, () =>
       browserClient.navigate(session.workerSessionId, {
         url: validatedUrl,
         patches: pageChanges,
+        includeElements,
+      })
+    );
+
+    let finalReplayResult = workerResult.replayResult;
+    if (workerResult.url && workerResult.url !== validatedUrl) {
+      const finalChanges = await Change.find({
+        projectId: session.projectId,
+        pageUrl: { $in: normalizeUrlVariants(workerResult.url) },
+      }).lean();
+      if (finalChanges.length > 0) {
+        const replayed = await browserClient.replayPatches(session.workerSessionId, finalChanges).catch(() => null);
+        if (replayed?.replayResult) finalReplayResult = replayed.replayResult;
+      }
+    }
+
+    const vp = VIEWPORTS[session.viewport] || VIEWPORTS.desktop;
+    const pageDoc = await Page.findOneAndUpdate(
+      { projectId: session.projectId, originalUrl: workerResult.url },
+      {
+        $set: {
+          title: workerResult.title,
+          viewport: { preset: session.viewport, width: vp.width, height: vp.height },
+          snapshotHtml: workerResult.snapshotHtml,
+          elements: includeElements ? workerResult.elements || {} : {},
+          layers: workerResult.layers,
+          navLinks: workerResult.navLinks,
+        },
+      },
+      { upsert: true, new: true }
+    );
+
+    session.currentUrl = workerResult.url;
+    session.expiresAt = new Date(workerResult.expiresAt);
+    await session.save();
+
+    res.json({
+      session,
+      page: serializePageMeta(pageDoc),
+      snapshotHtml: workerResult.snapshotHtml,
+      ...(includeElements ? { elements: workerResult.elements } : {}),
+      layers: workerResult.layers,
+      navLinks: workerResult.navLinks,
+      replayResult: finalReplayResult,
+      thumbnail: workerResult.thumbnail,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/sessions/:id/capture', async (req, res, next) => {
+  try {
+    const parsedBody = captureSchema.parse(req.body || {});
+    const includeElements = Boolean(parsedBody?.includeElements);
+    const session = await getOwnedSession(req.params.id, req.user._id);
+    const projectChanges = await Change.find({ projectId: session.projectId }).lean();
+    const workerResult = await callWithRehydrate(session, [], () =>
+      browserClient.capturePage(session.workerSessionId, {
+        patches: projectChanges,
+        includeElements,
       })
     );
 
@@ -191,7 +311,7 @@ router.post('/sessions/:id/navigate', validateBody(navigateSchema), async (req, 
           title: workerResult.title,
           viewport: { preset: session.viewport, width: vp.width, height: vp.height },
           snapshotHtml: workerResult.snapshotHtml,
-          elements: workerResult.elements,
+          elements: includeElements ? workerResult.elements || {} : {},
           layers: workerResult.layers,
           navLinks: workerResult.navLinks,
         },
@@ -205,52 +325,9 @@ router.post('/sessions/:id/navigate', validateBody(navigateSchema), async (req, 
 
     res.json({
       session,
-      page: pageDoc,
+      page: serializePageMeta(pageDoc),
       snapshotHtml: workerResult.snapshotHtml,
-      elements: workerResult.elements,
-      layers: workerResult.layers,
-      navLinks: workerResult.navLinks,
-      replayResult: workerResult.replayResult,
-      thumbnail: workerResult.thumbnail,
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-router.post('/sessions/:id/capture', async (req, res, next) => {
-  try {
-    const session = await getOwnedSession(req.params.id, req.user._id);
-    const projectChanges = await Change.find({ projectId: session.projectId }).lean();
-    const workerResult = await callWithRehydrate(session, [], () =>
-      browserClient.capturePage(session.workerSessionId, { patches: projectChanges })
-    );
-
-    const vp = VIEWPORTS[session.viewport] || VIEWPORTS.desktop;
-    const pageDoc = await Page.findOneAndUpdate(
-      { projectId: session.projectId, originalUrl: workerResult.url },
-      {
-        $set: {
-          title: workerResult.title,
-          viewport: { preset: session.viewport, width: vp.width, height: vp.height },
-          snapshotHtml: workerResult.snapshotHtml,
-          elements: workerResult.elements,
-          layers: workerResult.layers,
-          navLinks: workerResult.navLinks,
-        },
-      },
-      { upsert: true, new: true }
-    );
-
-    session.currentUrl = workerResult.url;
-    session.expiresAt = new Date(workerResult.expiresAt);
-    await session.save();
-
-    res.json({
-      session,
-      page: pageDoc,
-      snapshotHtml: workerResult.snapshotHtml,
-      elements: workerResult.elements,
+      ...(includeElements ? { elements: workerResult.elements } : {}),
       layers: workerResult.layers,
       navLinks: workerResult.navLinks,
       replayResult: workerResult.replayResult,
@@ -325,7 +402,9 @@ router.post('/sessions/:id/replay', async (req, res, next) => {
 router.get('/sessions/:id/frame', async (req, res, next) => {
   try {
     const session = await getOwnedSession(req.params.id, req.user._id);
-    const frame = await browserClient.captureFrame(session.workerSessionId);
+    const frame = await callWithRehydrate(session, [], () =>
+      browserClient.captureFrame(session.workerSessionId)
+    );
     res.json(frame);
   } catch (err) {
     next(err);
@@ -335,7 +414,9 @@ router.get('/sessions/:id/frame', async (req, res, next) => {
 router.post('/sessions/:id/action', validateBody(actionSchema), async (req, res, next) => {
   try {
     const session = await getOwnedSession(req.params.id, req.user._id);
-    const result = await browserClient.remoteAction(session.workerSessionId, req.validatedBody);
+    const result = await callWithRehydrate(session, [], () =>
+      browserClient.remoteAction(session.workerSessionId, req.validatedBody)
+    );
     if (result.url && result.url !== session.currentUrl) {
       session.currentUrl = result.url;
       await session.save();

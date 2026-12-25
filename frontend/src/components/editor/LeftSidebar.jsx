@@ -163,7 +163,7 @@ export function LeftSidebar({ onSelectElementById }) {
                   return (
                     <button
                       key={p._id}
-                      onClick={() => navigateToUrl(p.originalUrl)}
+                      onClick={() => navigateToUrl(p.originalUrl, { fallbackPageId: p._id })}
                       className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition ${
                         isActive
                           ? 'bg-blue-50 text-blue-700 font-medium border border-blue-200/70'
