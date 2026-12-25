@@ -39,7 +39,8 @@ export function TopToolbar({ onOpenShare }) {
     redo,
     setViewport,
     setMode,
-    setCompareView,
+    openOriginalLive,
+    switchToEditMode,
     setViewMode,
     savePatchesNow,
     updateProjectName,
@@ -181,14 +182,14 @@ export function TopToolbar({ onOpenShare }) {
         <div
           className="flex items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200/80"
           role="group"
-          aria-label="Compare Original and Edited Website"
+          aria-label="Browse Original Website or Edit"
         >
           <button
             type="button"
-            onClick={() => setCompareView('original')}
-            title="View original website before any edits"
+            onClick={openOriginalLive}
+            title="Browse original website live like a real browser (all links, buttons & menus work)"
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition ${
-              compareView === 'original'
+              viewMode === 'stream' || compareView === 'original'
                 ? 'bg-amber-500 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -198,10 +199,10 @@ export function TopToolbar({ onOpenShare }) {
           </button>
           <button
             type="button"
-            onClick={() => setCompareView('edited')}
+            onClick={switchToEditMode}
             title="View edited website with your changes applied"
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition ${
-              compareView === 'edited'
+              viewMode === 'dom' && compareView === 'edited'
                 ? 'bg-emerald-600 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -211,7 +212,7 @@ export function TopToolbar({ onOpenShare }) {
             {pagePatchCount > 0 && (
               <span
                 className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold ${
-                  compareView === 'edited'
+                  viewMode === 'dom' && compareView === 'edited'
                     ? 'bg-emerald-500 text-white'
                     : 'bg-slate-200 text-slate-700'
                 }`}
@@ -224,7 +225,7 @@ export function TopToolbar({ onOpenShare }) {
 
         <button
           type="button"
-          onClick={() => setViewMode(viewMode === 'dom' ? 'stream' : 'dom')}
+          onClick={() => (viewMode === 'dom' ? openOriginalLive() : switchToEditMode())}
           title="Switch to Live Interactive Browser to log in, click buttons, or fill forms"
           className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${
             viewMode === 'stream'
@@ -240,9 +241,9 @@ export function TopToolbar({ onOpenShare }) {
 
         <div className="flex items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200/80">
           <button
-            onClick={() => setMode('edit')}
+            onClick={switchToEditMode}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition ${
-              mode === 'edit' && compareView === 'edited'
+              viewMode === 'dom' && mode === 'edit' && compareView === 'edited'
                 ? 'bg-white text-blue-600 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -251,9 +252,15 @@ export function TopToolbar({ onOpenShare }) {
             <span className="hidden sm:inline">Edit Mode</span>
           </button>
           <button
-            onClick={() => setMode('preview')}
+            onClick={() => {
+              if (viewMode === 'stream') {
+                switchToEditMode().then(() => setMode('preview'));
+              } else {
+                setMode('preview');
+              }
+            }}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition ${
-              mode === 'preview'
+              viewMode === 'dom' && mode === 'preview'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
             }`}

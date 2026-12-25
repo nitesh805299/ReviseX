@@ -20,9 +20,11 @@ export function EditorPage() {
     viewMode,
     rightTab,
     patches,
+    captureLoading,
     setRightTab,
     setStreamFrame,
     loadProjectAndStartSession,
+    switchToEditMode,
     closeSession,
     resetEditor,
     undo,
@@ -160,7 +162,31 @@ export function EditorPage() {
           </div>
 
           <div className="flex-1 overflow-hidden">
-            {rightTab === 'inspector' ? (
+            {viewMode === 'stream' && rightTab === 'inspector' ? (
+              <div className="p-5 flex flex-col items-center justify-center h-full text-center space-y-4">
+                <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                  <SlidersHorizontal className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-slate-900">Browsing Live Website</p>
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    Click links, buttons, tabs, pagination, or sign in just like a normal browser.
+                  </p>
+                </div>
+                <div className="w-full text-left text-[11px] text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl p-3 space-y-1.5">
+                  <p>• Use the top text box to paste emails or passwords quickly.</p>
+                  <p>• When you reach the page you want to modify, click the button below.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={switchToEditMode}
+                  disabled={captureLoading}
+                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition disabled:opacity-60"
+                >
+                  {captureLoading ? 'Capturing Page...' : 'Capture & Edit This Page'}
+                </button>
+              </div>
+            ) : rightTab === 'inspector' ? (
               <RightInspector onSelectElementById={handleSelectElementById} />
             ) : (
               <ChangeHistoryPanel onSelectElementById={handleSelectElementById} />

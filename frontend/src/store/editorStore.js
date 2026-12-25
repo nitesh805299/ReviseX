@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import { resolveSnapshotFromResponse } from '../lib/chunkLoader';
 
 let autosaveTimer = null;
+let latestNavRequestId = 0;
 
 function makeClientId() {
   return `chg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -170,6 +171,7 @@ export const useEditorStore = create((set, get) => ({
       return;
     }
 
+    const reqId = ++latestNavRequestId;
     const prevUrl = activePageUrl;
     const hasExistingPage = Boolean(snapshotHtml);
     set({
@@ -184,6 +186,7 @@ export const useEditorStore = create((set, get) => ({
       const { data } = await api.post(`/browser/sessions/${session._id}/navigate`, {
         url: targetUrl,
       });
+      if (reqId !== latestNavRequestId) return;
       const nextUrl = data.page?.originalUrl || targetUrl;
       const shouldPush =
         pushHistory && prevUrl && normalizeUrlKey(prevUrl) !== normalizeUrlKey(nextUrl);
@@ -191,8 +194,11 @@ export const useEditorStore = create((set, get) => ({
       const nextSnapshotHtml = await resolveSnapshotFromResponse({
         data,
         projectId: project?._id || session.projectId,
-        onProgress: (progress) => set({ loadProgress: progress }),
+        onProgress: (progress) => {
+          if (reqId === latestNavRequestId) set({ loadProgress: progress });
+        },
       });
+      if (reqId !== latestNavRequestId) return;
 
       set({
         session: data.session,
@@ -203,6 +209,7 @@ export const useEditorStore = create((set, get) => ({
         navLinks: data.navLinks || [],
         navHistory: shouldPush ? [...navHistory.slice(-19), prevUrl] : navHistory,
         streamFrame: data.thumbnail || null,
+        selectedElement: null,
         sessionLoading: false,
         loadProgress: null,
         navError: null,
@@ -211,9 +218,10 @@ export const useEditorStore = create((set, get) => ({
       });
       if (project) {
         const { data: refreshed } = await api.get(`/projects/${project._id}`);
-        set({ pages: refreshed.pages || [] });
+        if (reqId === latestNavRequestId) set({ pages: refreshed.pages || [] });
       }
     } catch (err) {
+      if (reqId !== latestNavRequestId) return;
       const message =
         err.response?.data?.error || err.message || 'Navigation failed in isolated browser.';
 
@@ -348,6 +356,31 @@ export const useEditorStore = create((set, get) => ({
       viewMode: state.viewMode === 'stream' ? 'dom' : state.viewMode,
     })),
   setViewMode: (viewMode) => set({ viewMode }),
+  openOriginalLive: async () => {
+    const { session } = get();
+    set({ viewMode: 'stream', compareView: 'original', selectedElement: null });
+    if (session) {
+      try {
+        const { data } = await api.get(`/browser/sessions/${session._id}/frame`);
+        if (data?.frame) {
+          set({
+            streamFrame: data.frame,
+            activePageUrl: data.url || get().activePageUrl,
+          });
+        }
+      } catch {
+        // Non-fatal: polling in PreviewCanvas will retry
+      }
+    }
+  },
+  switchToEditMode: async () => {
+    const { viewMode, session } = get();
+    if (viewMode === 'stream' && session) {
+      await get().captureCurrentPage();
+      return;
+    }
+    set({ viewMode: 'dom', compareView: 'edited', mode: 'edit' });
+  },
   setRightTab: (rightTab) => set({ rightTab }),
   setSelectedElement: (selectedElement) => set({ selectedElement }),
   setStreamFrame: (streamFrame, url) =>

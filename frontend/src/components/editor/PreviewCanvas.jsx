@@ -58,6 +58,7 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
     streamFrame,
     session,
     project,
+    activePageId,
     setSelectedElement,
     setCompareView,
     captureCurrentPage,
@@ -73,8 +74,34 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
   const iframeReadyRef = useRef(false);
   const actionQueueRef = useRef(Promise.resolve());
   const wheelLockRef = useRef(0);
+  const typeBufferRef = useRef('');
+  const typeTimerRef = useRef(null);
+  const actionBusyRef = useRef(false);
   const [liveInputText, setLiveInputText] = useState('');
   const [sendingAction, setSendingAction] = useState(false);
+  const [clickRipple, setClickRipple] = useState(null);
+
+  // HTTP auto-polling fallback so Live Browser stays genuinely live on Vercel Serverless
+  // even when Socket.IO persistent WebSockets disconnect.
+  useEffect(() => {
+    if (viewMode !== 'stream' || !session?._id) return undefined;
+    let cancelled = false;
+    const pollId = setInterval(async () => {
+      if (cancelled || actionBusyRef.current || document.visibilityState === 'hidden') return;
+      try {
+        const { data } = await api.get(`/browser/sessions/${session._id}/frame`);
+        if (!cancelled && data?.frame) {
+          setStreamFrame(data.frame, data.url);
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(pollId);
+    };
+  }, [viewMode, session?._id, setStreamFrame]);
 
   const pagePatches = useMemo(() => {
     const norm = (u) => {
@@ -177,6 +204,7 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
   function sendRemoteAction(payload) {
     if (!session) return Promise.resolve();
     const run = async () => {
+      actionBusyRef.current = true;
       setSendingAction(true);
       try {
         const { data } = await api.post(`/browser/sessions/${session._id}/action`, payload);
@@ -184,6 +212,7 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
       } catch {
         // ignore transient action error
       } finally {
+        actionBusyRef.current = false;
         setSendingAction(false);
       }
     };
@@ -191,13 +220,33 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
     return actionQueueRef.current;
   }
 
+  function flushTypeBuffer() {
+    if (typeTimerRef.current) {
+      clearTimeout(typeTimerRef.current);
+      typeTimerRef.current = null;
+    }
+    const text = typeBufferRef.current;
+    typeBufferRef.current = '';
+    if (text) {
+      sendRemoteAction({ type: 'type', text });
+    }
+  }
+
   function handleStreamClick(e) {
     if (!session) return;
+    flushTypeBuffer();
     e.currentTarget.parentElement?.focus();
     const rect = e.currentTarget.getBoundingClientRect();
     const dims = VIEWPORT_DIMENSIONS[viewport] || VIEWPORT_DIMENSIONS.desktop;
-    const x = Math.round(((e.clientX - rect.left) / rect.width) * dims.width);
-    const y = Math.round(((e.clientY - rect.top) / rect.height) * dims.height);
+    const relX = e.clientX - rect.left;
+    const relY = e.clientY - rect.top;
+    const x = Math.round((relX / rect.width) * dims.width);
+    const y = Math.round((relY / rect.height) * dims.height);
+    const rippleId = Date.now();
+    setClickRipple({ id: rippleId, x: relX, y: relY });
+    setTimeout(() => {
+      setClickRipple((curr) => (curr?.id === rippleId ? null : curr));
+    }, 650);
     sendRemoteAction({ type: 'click', x, y });
   }
 
@@ -217,15 +266,19 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (SPECIAL_KEYS.has(e.key)) {
       e.preventDefault();
+      flushTypeBuffer();
       sendRemoteAction({ type: 'press', key: e.key });
     } else if (e.key.length === 1) {
       e.preventDefault();
-      sendRemoteAction({ type: 'type', text: e.key });
+      typeBufferRef.current += e.key;
+      if (typeTimerRef.current) clearTimeout(typeTimerRef.current);
+      typeTimerRef.current = setTimeout(flushTypeBuffer, 180);
     }
   }
 
   async function handleTypeSubmit(e) {
     e.preventDefault();
+    flushTypeBuffer();
     if (!liveInputText) return;
     const text = liveInputText;
     setLiveInputText('');
@@ -281,9 +334,14 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
         </div>
         <div className="flex items-center gap-2 text-[11px] text-slate-400 shrink-0">
           {viewMode === 'stream' ? (
-            <span className="hidden md:inline text-indigo-700 font-medium">
-              Log in or navigate here, then click &ldquo;Capture &amp; Edit This Page&rdquo;
-            </span>
+            <>
+              <span className="hidden md:inline text-indigo-700 font-medium">
+                {sendingAction
+                  ? 'Updating live browser...'
+                  : 'Browse normally, then click "Capture & Edit This Page"'}
+              </span>
+              {sendingAction && <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />}
+            </>
           ) : compareView === 'original' ? (
             <>
               <span className="hidden md:inline text-amber-700 font-medium">
@@ -292,17 +350,28 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
               <button
                 type="button"
                 onClick={() => setCompareView('edited')}
+                title="View edited website with your changes applied"
                 className="px-2 py-0.5 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-700 transition"
               >
                 Show Edited
               </button>
             </>
           ) : (
-            <span>
-              {effectiveMode === 'edit'
-                ? 'Click any element to edit · Double-click text for inline edit'
-                : 'Preview Mode'}
-            </span>
+            <>
+              <span className="hidden md:inline">
+                {effectiveMode === 'edit'
+                  ? 'Click any element to edit · Double-click text for inline edit'
+                  : 'Preview Mode'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCompareView('original')}
+                title="View original website before any edits"
+                className="px-2 py-0.5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 font-medium transition"
+              >
+                Compare Before
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -470,16 +539,25 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
             onKeyDown={handleStreamKeyDown}
             onWheel={handleStreamWheel}
             style={{ width: VIEWPORT_WIDTHS[viewport] || '100%', maxWidth: '100%' }}
-            className="bg-white rounded-xl border-2 border-indigo-200 focus:border-indigo-500 focus:outline-none shadow-lg overflow-hidden transition-all duration-200"
+            className="relative bg-white rounded-xl border-2 border-indigo-200 focus:border-indigo-500 focus:outline-none shadow-lg overflow-hidden transition-all duration-200"
           >
             {streamFrame ? (
-              <img
-                src={streamFrame}
-                alt="Live isolated Chromium stream"
-                onClick={handleStreamClick}
-                className="w-full h-auto cursor-pointer block select-none"
-                draggable={false}
-              />
+              <>
+                <img
+                  src={streamFrame}
+                  alt="Live isolated Chromium stream"
+                  onClick={handleStreamClick}
+                  className="w-full h-auto cursor-pointer block select-none"
+                  draggable={false}
+                />
+                {clickRipple && (
+                  <span
+                    key={clickRipple.id}
+                    style={{ left: clickRipple.x, top: clickRipple.y }}
+                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full border-2 border-indigo-500 bg-indigo-400/25 animate-ping"
+                  />
+                )}
+              </>
             ) : (
               <div className="p-12 text-center text-xs text-slate-400">
                 Waiting for live Playwright stream frame...
@@ -494,6 +572,7 @@ export function PreviewCanvas({ iframeRef, onOpenInspectorTab }) {
             className="bg-white rounded-xl border border-slate-200 shadow-lg overflow-hidden transition-all duration-200 h-[calc(100vh-150px)] min-h-[540px]"
           >
             <iframe
+              key={activePageId || activePageUrl}
               ref={iframeRef}
               title="ReviseX Visual Website Canvas"
               srcDoc={srcDocHtml}

@@ -150,6 +150,7 @@ export class BrowserSessionManager {
       sessionId,
       context,
       page,
+      pagesStack: [page],
       currentUrl: validated.url,
       viewport,
       allowLoopbackForTest,
@@ -157,6 +158,19 @@ export class BrowserSessionManager {
       expiresAt: Date.now() + SESSION_TTL_MS,
       lastSnapshot: null,
     };
+
+    // Track popup tabs (e.g. target="_blank" or OAuth popups) so live browser follows them smoothly
+    context.on('page', async (newPage) => {
+      newPage.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
+      sessionRecord.pagesStack.push(newPage);
+      sessionRecord.page = newPage;
+      newPage.on('close', () => {
+        sessionRecord.pagesStack = sessionRecord.pagesStack.filter((p) => p !== newPage && !p.isClosed());
+        sessionRecord.page =
+          sessionRecord.pagesStack[sessionRecord.pagesStack.length - 1] || sessionRecord.page;
+      });
+    });
+
     this.sessions.set(sessionId, sessionRecord);
 
     try {
@@ -417,6 +431,18 @@ export class BrowserSessionManager {
     };
   }
 
+  getActivePage(session) {
+    if (session.page && !session.page.isClosed()) {
+      return session.page;
+    }
+    const openPages = (session.context?.pages?.() || []).filter((p) => !p.isClosed());
+    if (openPages.length > 0) {
+      session.page = openPages[openPages.length - 1];
+      return session.page;
+    }
+    return session.page;
+  }
+
   async captureFrame(sessionId) {
     const session = this.sessions.get(sessionId);
     if (!session) {
@@ -425,11 +451,12 @@ export class BrowserSessionManager {
       throw err;
     }
     session.expiresAt = Date.now() + SESSION_TTL_MS;
-    const liveUrl = session.page.url();
+    const activePage = this.getActivePage(session);
+    const liveUrl = activePage.url();
     if (liveUrl && liveUrl !== 'about:blank') {
       session.currentUrl = liveUrl;
     }
-    const screenshotBuffer = await session.page.screenshot({ type: 'jpeg', quality: 70 });
+    const screenshotBuffer = await activePage.screenshot({ type: 'jpeg', quality: 70 });
     return {
       sessionId,
       url: session.currentUrl,
@@ -446,14 +473,15 @@ export class BrowserSessionManager {
       throw err;
     }
     session.expiresAt = Date.now() + SESSION_TTL_MS;
-    const { page } = session;
+    let page = this.getActivePage(session);
 
     if (action.type === 'scroll') {
       await page.mouse.wheel(Number(action.deltaX || 0), Number(action.deltaY || 0));
     } else if (action.type === 'click') {
       await page.mouse.click(Number(action.x || 0), Number(action.y || 0));
-      await page.waitForTimeout(150);
-      await page.waitForLoadState('domcontentloaded', { timeout: 2500 }).catch(() => {});
+      await page.waitForTimeout(180);
+      page = this.getActivePage(session);
+      await page.waitForLoadState('domcontentloaded', { timeout: 3000 }).catch(() => {});
       await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
     } else if (action.type === 'type') {
       const text = typeof action.text === 'string' ? action.text : '';
@@ -464,8 +492,9 @@ export class BrowserSessionManager {
       const key = typeof action.key === 'string' && action.key ? action.key : 'Enter';
       await page.keyboard.press(key);
       if (key === 'Enter') {
-        await page.waitForTimeout(150);
-        await page.waitForLoadState('domcontentloaded', { timeout: 2500 }).catch(() => {});
+        await page.waitForTimeout(180);
+        page = this.getActivePage(session);
+        await page.waitForLoadState('domcontentloaded', { timeout: 3000 }).catch(() => {});
         await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
       }
     } else if (action.type === 'back') {
@@ -476,6 +505,7 @@ export class BrowserSessionManager {
       await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
     }
 
+    page = this.getActivePage(session);
     const liveUrl = page.url();
     if (liveUrl && liveUrl !== 'about:blank') {
       await validateExternalUrl(liveUrl, {
